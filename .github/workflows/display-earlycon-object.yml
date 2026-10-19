@@ -10,6 +10,9 @@ on:
       - 'tools/testing/selftests/simplefb-earlycon/**'
       - '.github/workflows/display-earlycon-object.yml'
   workflow_dispatch:
+concurrency:
+  group: display-earlycon-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -26,6 +29,16 @@ jobs:
           gcc -std=gnu11 -O2 -Wall -Wextra -Werror \
             tools/testing/selftests/simplefb-earlycon/geometry-test.c -o /tmp/simplefb-geometry-test
           /tmp/simplefb-geometry-test
+      - name: Exercise production libfdt scan, renderer and lifecycle on host
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libfdt-dev
+          gcc -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
+            -Itools/testing/selftests/simplefb-earlycon \
+            tools/testing/selftests/simplefb-earlycon/production-test.c \
+            -lfdt -o /tmp/simplefb-production-test
+          /tmp/simplefb-production-test
       - name: Install target object build requirements
         run: |
           sudo apt-get update -qq
@@ -38,6 +51,7 @@ jobs:
           if grep -q '^CONFIG_SERIAL_EARLYCON_SIMPLEFB=y' out/.config; then exit 1; fi
           scripts/config --file out/.config -e SERIAL_EARLYCON_SIMPLEFB
           make O=out olddefconfig
+          cp out/.config resolved-config.txt
           grep -qx 'CONFIG_SERIAL_EARLYCON_SIMPLEFB=y' out/.config
           grep -qx 'CONFIG_ARCH_USE_MEMREMAP_PROT=y' out/.config
           make O=out -j2 prepare scripts
@@ -52,7 +66,7 @@ jobs:
         with:
           name: simplefb-earlycon-object-${{ github.run_id }}
           path: |
-            out/.config
+            resolved-config.txt
             object-result.txt
             object-sha256.txt
           if-no-files-found: warn

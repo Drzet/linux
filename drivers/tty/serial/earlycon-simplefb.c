@@ -37,6 +37,10 @@
  * stuck.
  */
 
+#ifdef SIMPLEFB_EARLYCON_HOST_TEST
+/* The test TU includes this exact production source with controlled IO/OF hooks. */
+#include "host-shim.h"
+#else
 #include <linux/console.h>
 #include <linux/font.h>
 #include <linux/init.h>
@@ -50,6 +54,7 @@
 #include <linux/serial_core.h>
 #include <linux/string.h>
 #include <asm/early_ioremap.h>
+#endif /* SIMPLEFB_EARLYCON_HOST_TEST */
 
 #include "earlycon-simplefb-check.h"
 
