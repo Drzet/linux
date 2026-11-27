@@ -888,8 +888,13 @@
  * WCN6855 PBL completes the BHI download (BHI_STATUS success, EE=SBL) but the
  * host sees zero interrupts and MHI times out. Use the DWC controller's own
  * MSI block (msi0..msi7, already described) instead.
+ *
+ * ASPM L0s stays off, as in Motorola's device tree (qcom,no-l0s-supported).
+ * The compatible selects the driver configuration without L0s. L1 stays on.
  */
 &pcie0 {
+	compatible = "qcom,pcie-sm8475-pcie0";
+
 	/delete-property/ msi-map;
 	/delete-property/ msi-map-mask;
 };
