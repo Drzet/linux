@@ -338,9 +338,9 @@
 	qcom,select-utmi-as-pipe-clk;
 	phys = <&usb_1_hsphy>;
 	phy-names = "usb2-phy";
+	status = "okay";
 	/* Remove inactive graph links on both sides; no supplier to wait for. */
 	/delete-node/ ports;
-	status = "okay";
 };
 
 &usb_1_qmpphy_usb_ss_in {
