@@ -41,9 +41,9 @@
 	 * representation of Motorola's stock dual-role firmware interface.
 	 * GPIO91 is consumed only here as an orientation input.
 	 *
-	 * USB2 port@0 stages the existing DWC3 endpoint pair. The SS lane
-	 * PS5169 and independent DP AUX/SBU switch remain intentionally
-	 * absent; the Type-C provider is not active in this bring-up tree.
+	 * The fixed peripheral USB2 diagnostic does not use this graph.
+	 * The SS lane and DP AUX/SBU switch remain intentionally absent;
+	 * the Type-C provider is not active in this bring-up tree.
 	 */
 	pmic-glink {
 		compatible = "qcom,sm8450-pmic-glink", "qcom,pmic-glink";
@@ -66,7 +66,6 @@
 					reg = <0>;
 
 					usb_hs_connector: endpoint {
-						remote-endpoint = <&usb_1_dwc3_hs>;
 					};
 				};
 			};
@@ -110,7 +109,7 @@
  *
  * The PM8350/PM8350C/PMR735A providers are enabled for this radio
  * candidate only. Real parent wiring and voltage remain untested;
- * UFS, USB, Type-C, display and other peripherals remain disabled.
+ * UFS, Type-C, SuperSpeed/DP, display and other peripherals remain disabled.
  */
 &apps_rsc {
 	regulators-0 {
@@ -302,45 +301,50 @@
 };
 
 /*
- * USB2-only diagnostic proposal, electrically INACTIVE.
- * USB owner source contract: Drzet/razr2022_nuc
- * docs/usb2_first_boot_contract_v1_2026-10-11.md
- *
- * The SM8475 eUSB2 block requires the external NXP repeater at
- * QUP0 SE5 I2C address 0x4f. That chip's exact ID, init/tuning driver
- * and PM8350C GPIO7 reset semantics are not yet resolved. Supplies
- * below come from disabled RPMh providers; do not enable any device
- * in this group until the Power/USB evidence gates are satisfied.
+ * [INFERRED] Fixed peripheral USB2 diagnostic, source contract reviewed
+ * in Drzet/razr2022_nuc USB 196f368f and Power a963ed40.
+ * No GLINK role switch or SuperSpeed/DP PHY dependency. Actual Type-C
+ * attachment, repeater identity and rail behavior remain untested.
  */
+&gpi_dma0 {
+	status = "okay";
+};
+
+&i2c5 {
+	status = "okay";
+
+	oneli_eusb2_repeater: phy@4f {
+		compatible = "nxp,ptn3222";
+		reg = <0x4f>;
+		#phy-cells = <0>;
+		nxp,usb2-tuning-profile = "motorola,oneli";
+		vdd1v8-supply = <&oneli_s10b>;
+		vdd3v3-supply = <&oneli_l2b>;
+		reset-gpios = <&pm8350c_gpios 7 GPIO_ACTIVE_LOW>;
+	};
+};
+
 &usb_1_hsphy {
 	vdd-supply = <&oneli_l5b>;
 	vdda12-supply = <&oneli_l10c>;
-	status = "disabled";
+	phys = <&oneli_eusb2_repeater>;
+	status = "okay";
 };
 
-/*
- * [INFERRED] HS-only DWC3 diagnostics: mainline UTMI pipe selection
- * avoids a dependency on QMP USB3/DP link during first USB2 debugging.
- * Source role/physical repeater path is not demonstrated.
- */
 &usb_1 {
-	dr_mode = "otg";
-	usb-role-switch;
+	dr_mode = "peripheral";
+	/delete-property/ usb-role-switch;
 	maximum-speed = "high-speed";
 	qcom,select-utmi-as-pipe-clk;
 	phys = <&usb_1_hsphy>;
 	phy-names = "usb2-phy";
-	status = "disabled";
+	/* Remove inactive graph links on both sides; no supplier to wait for. */
+	/delete-node/ ports;
+	status = "okay";
 };
 
-/* Motorola's QUP0 SE5 repeater transport; no provider bound yet. */
-&i2c5 {
-	status = "disabled";
-};
-
-/* Passive graph endpoint: the controller and PMIC GLINK stay disabled. */
-&usb_1_dwc3_hs {
-	remote-endpoint = <&usb_hs_connector>;
+&usb_1_qmpphy_usb_ss_in {
+	/delete-property/ remote-endpoint;
 };
 
 /* ADSP/LPASS is held for later audio bring-up. This inherited pinctrl
