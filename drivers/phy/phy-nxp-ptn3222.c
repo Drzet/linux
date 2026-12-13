@@ -136,21 +136,47 @@ static int ptn3222_apply_profile(struct ptn3222 *ptn3222, enum phy_mode mode)
 	return 0;
 }
 
-static void ptn3222_abort(struct ptn3222 *ptn3222)
+/* Keep the votes while reset assertion is uncertain and a retry is possible. */
+static int ptn3222_oneli_shutdown(struct ptn3222 *ptn3222)
 {
 	int ret;
 
-	gpiod_set_value_cansleep(ptn3222->reset_gpio, 1);
 	ptn3222->initialized = false;
+	ret = gpiod_set_value_cansleep(ptn3222->reset_gpio, 1);
+	if (ret) {
+		dev_err(&ptn3222->client->dev,
+			"reset assertion failed: %d; retaining rail votes\n", ret);
+		goto out;
+	}
+
 	ret = ptn3222_oneli_power_off(ptn3222);
-	ptn3222->faulted = !!ret;
 	if (ret)
 		dev_err(&ptn3222->client->dev, "power cleanup failed: %d\n", ret);
+out:
+	ptn3222->faulted = !!ret;
+	return ret;
 }
 
 static void ptn3222_cleanup(void *data)
 {
-	ptn3222_abort(data);
+	struct ptn3222 *ptn3222 = data;
+	int ret;
+
+	ret = ptn3222_oneli_shutdown(ptn3222);
+	if (!ret)
+		return;
+
+	/*
+	 * Devres will release our regulator handles: unlike an init/exit
+	 * failure, this is not a retryable consumer lifetime. Attempt the
+	 * original ordered power-off even if reset could not be asserted.
+	 * This is best-effort resource cleanup, not a known safe pad level.
+	 */
+	dev_err(&ptn3222->client->dev,
+		"final cleanup after shutdown failure: %d\n", ret);
+	ret = ptn3222_oneli_power_off(ptn3222);
+	if (ret)
+		dev_err(&ptn3222->client->dev, "final power cleanup failed: %d\n", ret);
 }
 
 static int ptn3222_init(struct phy *phy)
@@ -161,10 +187,9 @@ static int ptn3222_init(struct phy *phy)
 	if (ptn3222->oneli_profile) {
 		if (ptn3222->faulted) {
 			/* Failed init holds no PHY-core reference to exit. */
-			ret = ptn3222_oneli_power_off(ptn3222);
+			ret = ptn3222_oneli_shutdown(ptn3222);
 			if (ret)
 				return ret;
-			ptn3222->faulted = false;
 		}
 		ret = ptn3222_oneli_power_on(ptn3222);
 		if (ret)
@@ -175,9 +200,13 @@ static int ptn3222_init(struct phy *phy)
 	if (ret)
 		return ret;
 
-	gpiod_set_value_cansleep(ptn3222->reset_gpio, 0);
+	ret = gpiod_set_value_cansleep(ptn3222->reset_gpio, 0);
 
 	if (ptn3222->oneli_profile) {
+		if (ret) {
+			dev_err(&ptn3222->client->dev, "reset release failed: %d\n", ret);
+			goto abort;
+		}
 		/* NXP CUK Rev. 1.2 table 33: startup after both rails are valid. */
 		usleep_range(1000, 1500);
 		ret = ptn3222_read_id(ptn3222);
@@ -191,7 +220,7 @@ static int ptn3222_init(struct phy *phy)
 	return 0;
 
 abort:
-	ptn3222_abort(ptn3222);
+	ptn3222_oneli_shutdown(ptn3222);
 	return ret;
 }
 
@@ -199,15 +228,11 @@ static int ptn3222_exit(struct phy *phy)
 {
 	struct ptn3222 *ptn3222 = phy_get_drvdata(phy);
 
+	if (ptn3222->oneli_profile)
+		return ptn3222_oneli_shutdown(ptn3222);
+
 	gpiod_set_value_cansleep(ptn3222->reset_gpio, 1);
 	ptn3222->initialized = false;
-	if (ptn3222->oneli_profile) {
-		int ret = ptn3222_oneli_power_off(ptn3222);
-
-		ptn3222->faulted = !!ret;
-		return ret;
-	}
-
 	return regulator_bulk_disable(NUM_SUPPLIES, ptn3222->supplies);
 }
 
@@ -229,7 +254,7 @@ static int ptn3222_set_mode(struct phy *phy, enum phy_mode mode, int submode)
 			/* Preserve the previous role, or fail closed if replay fails. */
 			rollback = ptn3222_apply_profile(ptn3222, ptn3222->mode);
 			if (rollback) {
-				ptn3222_abort(ptn3222);
+				ptn3222_oneli_shutdown(ptn3222);
 				ptn3222->faulted = true;
 			}
 			return ret;
