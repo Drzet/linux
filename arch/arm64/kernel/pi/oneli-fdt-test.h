@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Synthetic Oneli boot experiment. Only the exact Round 36 fixture schema
+ * Synthetic QEMU virt boot experiment (isolated Round 38 child). Only the exact Round 36 fixture schema
  * is accepted here. The board template is linked from the kernel build.
  * Transaction derived from Drzet/razr2022_nuc c2935c9b tests/boot-single.
  */
@@ -22,9 +22,8 @@ typedef unsigned char u8;
 #define RM "/reserved-memory"
 #define FW_ADSP RM "/adsp_region@85700000"
 #define ADSP RM "/memory@85700000"
-#define DSP "/soc@0/remoteproc@3000000"
-#define SPI "/soc@0/pinctrl@f100000/qup-spi13-cs-state"
-#define MEM "/memory@a0000000"
+#define DSP "/test-consumer"
+#define MEM "/memory@40000000"
 #define CH "/chosen"
 #define LIMIT "linux,usable-memory-range"
 #define START "linux,initrd-start"
@@ -35,12 +34,14 @@ typedef unsigned char u8;
 #define WINDOW "alloc-ranges"
 #define POOL RM "/test-pool"
 #define SEC RM "/secure@a1200000"
-#define FIX RM "/fixed@a1400000"
-#define MIRROR RM "/header@100600000"
+#define FIX RM "/fixed@b0200000"
+#define MIRROR RM "/header@b0600000"
 #define MAX_DT (2u << 20)
 #define PAGE 4096u
 #define BLOCK 0x200000u
-#define HEADER_ADDR 0x100600000ULL
+#define HEADER_ADDR 0xb0600000ULL
+#define VIRT_BOOT_ONE "console=ttyAMA0 rdinit=/init test=one rodata=off"
+#define VIRT_BOOT_TWO "console=ttyAMA0 rdinit=/init test=two"
 
 struct region { u64 start, size; };
 struct placement { struct region image, source; };
@@ -184,7 +185,7 @@ static enum error ranges(const void *t, const void *fw, struct memory *m,
         m->usable[i]=pair(limits+16*i);
         if (!contains(m->bank[i],m->usable[i])) return RANGE;
     }
-    if (m->bank[0].start!=0x80000000 || m->bank[0].start+m->bank[0].size >= m->bank[1].start ||
+    if (m->bank[0].start!=0x40000000 || m->bank[0].start+m->bank[0].size >= m->bank[1].start ||
         !protect(m,(struct region){be64(start),be64(end)-be64(start)})) return RANGE;
     int n, len, rm=fdt_path_offset(t,RM);
     if (rm<0 || fdt_num_mem_rsv(t)!=0) return SCHEMA;
@@ -197,7 +198,7 @@ static enum error ranges(const void *t, const void *fw, struct memory *m,
         !protect(m,hdr)) return RANGE;
     const u8 *sec=get(fw,SEC,"reg",16), *fix=get(fw,FIX,"reg",16);
     if (!sec || !fix || !protect(m,pair(sec)) || !protect(m,pair(fix)) ||
-        be64(sec)!=0xa1200000 || be64(fix)!=0xa1400000) return RANGE;
+        be64(sec)!=0xa1200000 || be64(fix)!=0xb0200000) return RANGE;
     const u8 *window=get(fw,POOL,WINDOW,16), *sz=get(fw,POOL,"size",8);
     const u8 *align=get(fw,POOL,"alignment",8);
     if (!window || !sz || !align || be64(sz)!=BLOCK || be64(align)!=BLOCK) return SCHEMA;
@@ -292,7 +293,7 @@ static bool runtime_ok(const void *s, const void *fw, struct region hdr)
     if (!mirror || be64(mirror)!=hdr.start || be64(mirror+8)!=hdr.size ||
         fdt_num_mem_rsv(s)!=1 || fdt_get_mem_rsv(s,0,&check.start,&check.size) ||
         check.start!=hdr.start || check.size!=hdr.size) return false;
-    return matches(s,"/memory@80000000",fw,"/memory","reg") &&
+    return matches(s,MEM,fw,"/memory","reg") &&
            matches(s,CH,fw,CH,BOOT) && matches(s,CH,fw,CH,SEED) &&
            matches(s,CH,fw,CH,LIMIT) && matches(s,CH,fw,CH,START) &&
            matches(s,CH,fw,CH,END) && matches(s,SEC,fw,SEC,"reg") &&
@@ -309,9 +310,9 @@ static enum error stage(const void *t, const void *fw, void *s, size_t cap,
     int len;
     const char *args=fdt_getprop(fw,fdt_path_offset(fw,CH),BOOT,&len);
     const void *seed=get(fw,CH,SEED,8);
-    // Closed allowlist also excludes mem=, initrd=, nokaslr and early overrides.
+    // Test-only rodata override witnesses the early feature consumer; no mem= or nokaslr.
     if (!args || len<2 || len>128 || args[len-1] || memchr(args,0,len-1) ||
-        !(exact(fw,CH,BOOT,"console=tty0 test=one") || exact(fw,CH,BOOT,"console=tty0 test=two")) ||
+        !(exact(fw,CH,BOOT,VIRT_BOOT_ONE) || exact(fw,CH,BOOT,VIRT_BOOT_TWO)) ||
         !seed || !be64(seed)) return SCHEMA;
     struct memory m={0};
     enum error err=ranges(t,fw,&m,placement);
@@ -319,8 +320,7 @@ static enum error stage(const void *t, const void *fw, void *s, size_t cap,
     struct region hdr;
     if (fdt_get_mem_rsv(fw,0,&hdr.start,&hdr.size) || fdt_open_into(t,s,cap) ||
         fdt_add_mem_rsv(s,hdr.start,hdr.size) || copy_prop(s,MEM,fw,"/memory","reg")) return SPACE;
-    if (fdt_set_name(s,fdt_path_offset(s,MEM),"memory@80000000")) return SPACE;
-    const char keys[][32]={BOOT,LIMIT,START,END,SEED};
+        const char keys[][32]={BOOT,LIMIT,START,END,SEED};
     for (unsigned i=0;i<5;i++)
         if (copy_prop(s,CH,fw,CH,keys[i])) return SPACE;
     uint32_t local=fdt_get_phandle(s,fdt_path_offset(s,ADSP));
@@ -375,7 +375,7 @@ static struct result adapt(struct input t, struct input fw, struct buffer out,
 }
 
 
-#define FDT_TEST_BYTES 983
+#include "oneli-fdt-virt-size.h"
 
 static unsigned long select_fdt(struct input template, struct input mapped,
                                 struct buffer output, struct buffer scratch,

@@ -45,6 +45,8 @@ obj-$(CONFIG_ARM64_ONELI_FDT_TEST) += oneli-fdt-test.pi.o oneli-fdt-template.o \
 				    lib-fdt_rw.pi.o lib-fdt_addresses.pi.o lib-fdt_wip.pi.o
 
 $(obj)/oneli-fdt-test.pi.o: OBJCOPYFLAGS += --prefix-alloc-sections=.init
-$(obj)/oneli-fdt-template.o: arch/arm64/boot/dts/qcom/sm8475-motorola-oneli.dtb
+ccflags-$(CONFIG_ARM64_ONELI_FDT_TEST) += -I$(obj)
+$(obj)/oneli-fdt-template.o: $(obj)/oneli-fdt-virt.dtb
+$(obj)/oneli-fdt-test.o: $(obj)/oneli-fdt-virt-size.h
 
 targets					:= $(patsubst %.pi.o,%.o,$(obj-y))

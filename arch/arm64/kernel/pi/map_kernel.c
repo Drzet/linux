@@ -288,6 +288,10 @@ asmlinkage phys_addr_t __init early_map_kernel(u64 boot_status, phys_addr_t fdt)
 		kaslr_offset |= kaslr_seed & ~(MIN_KIMG_ALIGN - 1);
 	}
 
+	if (IS_ENABLED(CONFIG_ARM64_ONELI_FDT_TEST))
+		oneli_virt_after_consumers(fdt,
+			arm64_test_sw_feature_override(ARM64_SW_FEATURE_OVERRIDE_RODATA_OFF));
+
 	if (IS_ENABLED(CONFIG_ARM64_LPA2) && va_bits > VA_BITS_MIN)
 		remap_idmap_for_lpa2();
 

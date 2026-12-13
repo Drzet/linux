@@ -27,6 +27,8 @@
 #include <linux/proc_fs.h>
 #include <linux/memblock.h>
 #include <linux/of_fdt.h>
+#include <linux/of_reserved_mem.h>
+#include "pi/oneli-fdt-virt-trace.h"
 #include <linux/efi.h>
 #include <linux/psci.h>
 #include <linux/sched/task.h>
@@ -167,6 +169,46 @@ static void __init smp_build_mpidr_hash(void)
 		pr_warn("Large number of MPIDR hash buckets detected\n");
 }
 
+#ifdef CONFIG_ARM64_ONELI_FDT_TEST
+extern u8 __pi_oneli_fdt_output[], __pi_oneli_fdt_output_end[];
+
+static void __init oneli_virt_fixmap_report(phys_addr_t dt_phys, void *dt_virt)
+{
+	const struct oneli_virt_trace *r = (void *)(__pi_oneli_fdt_output_end -
+						     sizeof(*r));
+	pr_info("R38 PI original=%llx selected=%llx saved=%llx fixed=%llx output=%llx match=%d bytes=%llu early=%llu feature=%llu retired=%llu unchanged=%llu consumed=%llu\n",
+		(unsigned long long)r->original, (unsigned long long)r->selected,
+		(unsigned long long)dt_phys, (unsigned long long)initial_boot_params_pa,
+		(unsigned long long)__pa_symbol(__pi_oneli_fdt_output),
+		initial_boot_params == dt_virt, r->source_bytes, r->early_chosen,
+		r->feature, r->source_retired, r->rejected_unchanged, r->seed_consumed);
+}
+
+static void __init oneli_virt_memory_report(void)
+{
+	struct device_node *np = of_find_node_by_path("/reserved-memory/test-pool");
+	struct reserved_mem *pool = np ? of_reserved_mem_lookup(np) : NULL;
+	struct memblock_region *region;
+
+	pr_info("R38 MEM gap=%d secure=%d adsp=%d header=%d fixed=%d pool=%llx size=%llx reserved=%d\n",
+		memblock_is_map_memory(0x80000000), memblock_is_map_memory(0xa1200000),
+		memblock_is_map_memory(0x85700000),
+		memblock_is_region_reserved(0xb0600000, 0x200000),
+		memblock_is_region_reserved(0xb0200000, 0x200000),
+		pool ? (unsigned long long)pool->base : 0ULL,
+		pool ? (unsigned long long)pool->size : 0ULL,
+		pool && memblock_is_region_reserved(pool->base, pool->size));
+	of_node_put(np);
+	for_each_mem_region(region)
+		pr_info("R38 BANK base=%llx size=%llx flags=%x\n",
+			(unsigned long long)region->base, (unsigned long long)region->size,
+			(unsigned int)region->flags);
+}
+#else
+static inline void oneli_virt_fixmap_report(phys_addr_t dt_phys, void *dt_virt) {}
+static inline void oneli_virt_memory_report(void) {}
+#endif
+
 static void __init setup_machine_fdt(phys_addr_t dt_phys)
 {
 	int size = 0;
@@ -198,6 +240,7 @@ static void __init setup_machine_fdt(phys_addr_t dt_phys)
 
 	/* Early fixups are done, map the FDT as read-only now */
 	fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL_RO);
+	oneli_virt_fixmap_report(dt_phys, dt_virt);
 
 	name = of_flat_dt_get_machine_name();
 	if (!name)
@@ -341,6 +384,7 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	if (acpi_disabled)
 		unflatten_device_tree();
 
+	oneli_virt_memory_report();
 	bootmem_init();
 
 	kasan_init();

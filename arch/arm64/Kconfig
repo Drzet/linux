@@ -1528,12 +1528,12 @@ config ARM64_64K_PAGES
 endchoice
 
 config ARM64_ONELI_FDT_TEST
-	bool "Synthetic Oneli early device tree experiment"
-	depends on ARCH_QCOM && ARM64_4K_PAGES && OF_EARLY_FLATTREE
+	bool "Synthetic QEMU virt early device tree experiment (test only)"
+	depends on ARM64_4K_PAGES && OF_EARLY_FLATTREE && RANDOMIZE_BASE
 	help
-	  Link the Oneli diagnostic tree and try a bounded substitution in
-	  the ARM64 position-independent startup code for the synthetic
-	  Round 36 host experiment. Keep this disabled for device use.
+	  Round 38 isolated system-emulation profile. The template and exact
+	  fixture length are generated from the pinned emulator by the test
+	  harness. Never enable on physical hardware.
 
 
 choice
