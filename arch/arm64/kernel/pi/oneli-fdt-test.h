@@ -320,7 +320,7 @@ static enum error stage(const void *t, const void *fw, void *s, size_t cap,
     struct region hdr;
     if (fdt_get_mem_rsv(fw,0,&hdr.start,&hdr.size) || fdt_open_into(t,s,cap) ||
         fdt_add_mem_rsv(s,hdr.start,hdr.size) || copy_prop(s,MEM,fw,"/memory","reg")) return SPACE;
-        const char keys[][32]={BOOT,LIMIT,START,END,SEED};
+    const char keys[][32]={BOOT,LIMIT,START,END,SEED};
     for (unsigned i=0;i<5;i++)
         if (copy_prop(s,CH,fw,CH,keys[i])) return SPACE;
     uint32_t local=fdt_get_phandle(s,fdt_path_offset(s,ADSP));
