@@ -155,6 +155,7 @@ static bool valid_tree(struct input a, size_t *bytes)
 	unsigned total, rs, st, ss, zst, zss, nr=0;
 	int pos=0, depth=0;
 	unsigned nodes=0, props=0;
+	u64 children=0;
 	bool closed=false;
 
 	if (!bounded(a) || fdt_magic(t)!=FDT_MAGIC ||
@@ -185,22 +186,29 @@ static bool valid_tree(struct input a, size_t *bytes)
 		if (next<0 || (unsigned)next>zst)
 			return false;
 		switch (tag) {
-		case FDT_BEGIN_NODE:
+		case FDT_BEGIN_NODE: {
+			const char *name=fdt_get_name(t,pos,NULL);
 			if (closed || ++nodes>MAX_NODES || ++depth>MAX_DEPTH ||
-			    !fdt_get_name(t,pos,NULL) ||
-			    (depth==1 && (pos || *fdt_get_name(t,pos,NULL))))
+			    !name || (depth==1 && *name) ||
+			    (depth>1 && (!*name || memchr(name,'/',strlen(name)))))
 				return false;
+			if (depth>1) children|=1ULL<<(depth-2);
+			children&=~(1ULL<<(depth-1));
 			break;
+		}
 		case FDT_END_NODE:
 			if (!depth)
 				return false;
 			closed=!--depth;
 			break;
-		case FDT_PROP:
-			if (!depth || ++props>MAX_PROPS ||
-			    !fdt_getprop_by_offset(t,pos,NULL,NULL))
+		case FDT_PROP: {
+			const char *key;
+			if (!depth || (children&(1ULL<<(depth-1))) ||
+			    ++props>MAX_PROPS ||
+			    !fdt_getprop_by_offset(t,pos,&key,NULL) || !*key)
 				return false;
 			break;
+		}
 		case FDT_NOP:
 			break;
 		case FDT_END:
@@ -263,14 +271,14 @@ static bool unique_props(const void *t, int n, unsigned max)
 	}
 	return a==-FDT_ERR_NOTFOUND;
 }
-static bool key_in(const char *key, const char *const *list, unsigned n)
+static bool key_in(const char *key, const char list[][48], unsigned n)
 {
 	for (unsigned i=0; i<n; i++)
 		if (!strcmp(key,list[i]))
 			return true;
 	return false;
 }
-static bool props_only(const void *t, int n, const char *const *list, unsigned count)
+static bool props_only(const void *t, int n, const char list[][48], unsigned count)
 {
 	int off;
 	fdt_for_each_property_offset(off,t,n) {
@@ -280,8 +288,8 @@ static bool props_only(const void *t, int n, const char *const *list, unsigned c
 	}
 	return off==-FDT_ERR_NOTFOUND;
 }
-#define KEYS(t,n,...) props_only(t,n,(const char *const[]){__VA_ARGS__}, \
-	sizeof((const char *const[]){__VA_ARGS__})/sizeof(char *))
+#define KEYS(t,n,...) ({ static const char keys[][48]={__VA_ARGS__}; \
+	props_only(t,n,keys,sizeof(keys)/sizeof(*keys)); })
 
 static bool identity(const void *t)
 {
@@ -305,7 +313,17 @@ static bool no_children(const void *t, int n)
 }
 static bool no_unknown_memory(const void *t)
 {
-	int n=fdt_path_offset(t,"/ddr-regions");
+	int n;
+	unsigned chosen=0, rm=0;
+	fdt_for_each_subnode(n,t,0) {
+		const char *name=fdt_get_name(t,n,NULL);
+		if (!strcmp(name,CH+1)) chosen++;
+		else if (!strncmp(name,"chosen@",7)) return false;
+		if (!strcmp(name,RM+1)) rm++;
+		else if (!strncmp(name,"reserved-memory@",16)) return false;
+	}
+	if (chosen!=1 || rm!=1) return false;
+	n=fdt_path_offset(t,"/ddr-regions");
 	if (n>=0 && (!no_children(t,n) ||
 	    !KEYS(t,n,"phandle","linux,phandle","name")))
 		return false;
@@ -326,7 +344,8 @@ static bool memory(const void *t, int chosen, struct work *w, u64 limit)
 			continue;
 		if (!status_ok(t,n))
 			continue;
-		if (!is_mem || !unique_props(t,n,16) || !no_children(t,n) ||
+		if (!is_mem || fdt_subnode_offset(t,0,name)!=n ||
+		    !unique_props(t,n,16) || !no_children(t,n) ||
 		    !KEYS(t,n,"device_type","reg","linux,usable-memory","status","name",
 			  "phandle","linux,phandle"))
 			return false;
@@ -380,6 +399,15 @@ static bool memory(const void *t, int chosen, struct work *w, u64 limit)
 		}
 		w->banks[j]=x;
 	}
+	/* Coalesce adjacent effective RAM spans, not holes. */
+	unsigned count=0;
+	for (unsigned i=0;i<w->nb;i++) {
+		if (count && w->banks[count-1].end==w->banks[i].start)
+			w->banks[count-1].end=w->banks[i].end;
+		else
+			w->banks[count++]=w->banks[i];
+	}
+	w->nb=count;
 	return true;
 }
 static bool number(const void *t, int n, const char *key, u64 *value)
@@ -393,11 +421,12 @@ static bool number(const void *t, int n, const char *key, u64 *value)
 }
 static bool bootargs(const char *s, int len, bool *nokaslr)
 {
-	static const char *const forbidden[]={
+	static const char forbidden[][48]={
 		"mem=", "memmap=", "initrd=", "cma=", "crashkernel=",
-		"elfcorehdr=", "acpi=", "efi=", "rodata=off", "arm64_sw.rodataoff="
+		"elfcorehdr=", "acpi=", "efi=", "rodata=off", "arm64_sw.rodataoff=",
+		"hugetlb_cma=", "movablecore=", "kernelcore="
 	};
-	if (!s || len<1 || len>CMD_BYTES || s[len-1] || memchr(s,0,len-1))
+	if (!s || len<2 || len>CMD_BYTES || s[len-1] || memchr(s,0,len-1))
 		return false;
 	*nokaslr=false;
 	for (int i=0; i<len-1;) {
@@ -557,7 +586,7 @@ static bool intersects(const struct work *w,struct region r)
 }
 static bool placeholder(const char *name)
 {
-	static const char *const names[]={
+	static const char names[][48]={
 		"qheebsp_reserved_region@e0000000","trust_ui_vm_region@e0b00000",
 		"trust_ui_vm_qrtr@e55f3000","trust_ui_vm_vblk0_ring@e55fc000",
 		"trust_ui_vm_swiotlb@e5600000","trusted_apps_region@ea000000",
@@ -596,7 +625,8 @@ static enum oneli_fdt_status reservations(const void *t,const void *fw,void *s,
 			continue;
 		const char *name=fdt_get_name(fw,n,NULL);
 		bool nomap=flag(fw,n,"no-map");
-		if (!name || !unique_props(fw,n,48) || !no_children(fw,n) ||
+		if (!name || fdt_subnode_offset(fw,fm,name)!=n ||
+		    !unique_props(fw,n,48) || !no_children(fw,n) ||
 		    (has(fw,n,"no-map") && !nomap))
 			return ONELI_RESERVATION;
 		const u8 *v=prop(fw,n,"reg",&len);
@@ -749,7 +779,7 @@ static enum oneli_fdt_status dynamic(const void *fw,void *s,struct work *w,
 	for (unsigned j=w->nd;j>0;j--) {
 		int n=w->pools[j-1];
 		int dst=fdt_add_subnode(s,fdt_path_offset(s,RM),fdt_get_name(fw,n,NULL));
-		static const char *const keys[]={"compatible","size","alignment",
+		static const char keys[][48]={"compatible","size","alignment",
 			"alloc-ranges","reusable","linux,cma-default"};
 		if (dst<0) return ONELI_SPACE;
 		for (unsigned k=0;k<sizeof(keys)/sizeof(*keys);k++)
@@ -789,7 +819,7 @@ static enum oneli_fdt_status stage(const void *t,const void *fw,void *s,size_t c
 	    fdt_setprop_u64(s,dst,"linux,initrd-start",ir.start) ||
 	    fdt_setprop_u64(s,dst,"linux,initrd-end",ir.end))
 		return ONELI_SPACE;
-	static const char *const keys[]={"linux,usable-memory-range","kaslr-seed","rng-seed"};
+	static const char keys[][48]={"linux,usable-memory-range","kaslr-seed","rng-seed"};
 	for (unsigned i=0;i<sizeof(keys)/sizeof(*keys);i++) {
 		/* Explicit nokaslr means discard, not duplicate or use seed. */
 		if (i==1 && nokaslr) continue;
@@ -809,7 +839,8 @@ static struct result adapt(struct input t,struct input fw,struct buffer out,
 	struct input spans[]={t,fw,{out.p,out.n},{tmp.p,tmp.n}};
 	struct result r={ONELI_BOUNDS,0,false};
 	size_t bytes, tn;
-	if (!p || !p->limit || !p->cma_align || sizeof(struct work)>META ||
+	if (!p || !p->limit || !p->cma_align ||
+	    (p->cma_align&(p->cma_align-1)) || sizeof(struct work)>META ||
 	    tmp.n<=META || out.n<sizeof(struct fdt_header))
 		return r;
 	for (unsigned i=0;i<4;i++) {
@@ -823,6 +854,11 @@ static struct result adapt(struct input t,struct input fw,struct buffer out,
 	r.status=ONELI_MALFORMED;
 	if (!valid_tree(fw,&bytes)) return r;
 	r.valid=true;
+	r.status=ONELI_PLACEMENT;
+	if (p->source.end<=p->source.start ||
+	    p->source.end-p->source.start<bytes ||
+	    p->source.end>p->limit || p->image.end>p->limit)
+		return r;
 	r.status=ONELI_TEMPLATE;
 	if (!valid_tree(t,&tn) || tn!=t.n || bytes!=fw.n) return r;
 	struct work *w=tmp.p;
@@ -846,7 +882,7 @@ static struct result adapt(struct input t,struct input fw,struct buffer out,
 static void retire_seeds(void *fw)
 {
 	int n=fdt_path_offset(fw,CH);
-	static const char *const keys[]={"kaslr-seed","rng-seed"};
+	static const char keys[][48]={"kaslr-seed","rng-seed"};
 	for (unsigned i=0;i<sizeof(keys)/sizeof(*keys);i++) {
 		int len;
 		volatile u8 *v=fdt_getprop_w(fw,n,keys[i],&len);

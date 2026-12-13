@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <linux/mm.h>
 #include <linux/pageblock-flags.h>
+#include <asm/cpufeature.h>
+#include <asm/sysreg.h>
 #include "pi.h"
 #include "oneli-fdt-test.h"
 
