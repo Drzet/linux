@@ -13,6 +13,7 @@
 #include <linux/kernel.h>
 #include <linux/initrd.h>
 #include <linux/memblock.h>
+#include <linux/oneli_direct_qemu.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_fdt.h>
@@ -502,7 +503,12 @@ void __init early_init_fdt_scan_reserved_mem(void)
 		return;
 
 	fdt_reserve_elfcorehdr();
-	fdt_scan_reserved_mem();
+	res = fdt_scan_reserved_mem();
+	if (dq_enabled()) {
+		if (res) dq_stop("scan", "reserved-memory", res);
+		/* Strict scan already applied validated headers after fixed spans. */
+		return;
+	}
 
 	/* Process header /memreserve/ fields */
 	for (n = 0; ; n++) {

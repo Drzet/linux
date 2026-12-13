@@ -26,6 +26,12 @@
 #include <linux/kmemleak.h>
 
 #include "of_private.h"
+#include <linux/oneli_direct_qemu.h>
+#include <linux/cma.h>
+#ifdef CONFIG_ARM64_ONELI_DIRECT_QEMU
+#include "oneli-direct-contract.h"
+#include "oneli-direct-qemu.h"
+#endif
 
 static struct reserved_mem reserved_mem_array[MAX_RESERVED_REGIONS] __initdata;
 static struct reserved_mem *reserved_mem __refdata = reserved_mem_array;
@@ -168,10 +174,13 @@ static int __init __reserved_mem_reserve_reg(unsigned long node,
 	size = s;
 
 	if (size && early_init_dt_reserve_memory(base, size, nomap) == 0) {
-		fdt_fixup_reserved_mem_node(node, base, size);
+		int ret = fdt_fixup_reserved_mem_node(node, base, size);
+		if (dq_enabled() && ret && ret != -ENODEV)
+			dq_stop("fixed-fixup", uname, ret);
 		pr_debug("Reserved memory: reserved region for node '%s': base %pa, size %lu MiB\n",
 			 uname, &base, (unsigned long)(size / SZ_1M));
 	} else {
+		dq_stop("fixed-reserve", uname, -EINVAL);
 		pr_err("Reserved memory: failed to reserve memory for node '%s': base %pa, size %lu MiB\n",
 		       uname, &base, (unsigned long)(size / SZ_1M));
 	}
@@ -244,6 +253,7 @@ static void __init __rmem_check_for_overlap(void)
 
 			this_end = this->base + this->size;
 			next_end = next->base + next->size;
+			dq_stop("late-overlap", this->name, -EINVAL);
 			pr_err("OVERLAP DETECTED!\n%s (%pa--%pa) overlaps with %s (%pa--%pa)\n",
 			       this->name, &this->base, &this_end,
 			       next->name, &next->base, &next_end);
@@ -276,8 +286,11 @@ void __init fdt_scan_reserved_mem_late(void)
 	}
 
 	/* Attempt dynamic allocation of a new reserved_mem array */
-	if (alloc_reserved_mem_array())
+	if (alloc_reserved_mem_array()) {
+		dq_stop("late-array", "reserved-memory", -ENOMEM);
 		return;
+	}
+	oneli_direct_post_map();
 
 	if (__reserved_mem_check_root(node)) {
 		pr_err("Reserved memory: unsupported node format, ignoring\n");
@@ -312,6 +325,10 @@ void __init fdt_scan_reserved_mem_late(void)
 		}
 	}
 
+#ifdef CONFIG_ARM64_ONELI_DIRECT_QEMU
+	if (reserved_mem_count!=DQ_FIXED+DQ_POOLS)
+		dq_stop("late-count", "reserved-memory", -EINVAL);
+#endif
 	/* check for overlapping reserved regions */
 	__rmem_check_for_overlap();
 }
@@ -342,10 +359,14 @@ int __init fdt_scan_reserved_mem(void)
 	}
 
 	if (__reserved_mem_check_root(node) != 0) {
+		 dq_stop("preflight", "reserved-memory-root", -EINVAL);
 		pr_err("Reserved memory: unsupported node format, ignoring\n");
 		total_reserved_mem_cnt = 0;
 		return -EINVAL;
 	}
+#ifdef CONFIG_ARM64_ONELI_DIRECT_QEMU
+	dq_preflight(node);
+#endif
 
 	fdt_for_each_subnode(child, fdt, node) {
 		const char *uname;
@@ -357,6 +378,8 @@ int __init fdt_scan_reserved_mem(void)
 		uname = fdt_get_name(fdt, child, NULL);
 
 		err = __reserved_mem_reserve_reg(child, uname);
+		if (dq_enabled() && err && err != -ENOENT)
+			dq_stop("fixed-reserve", uname, err);
 		if (!err)
 			count++;
 
@@ -371,6 +394,7 @@ int __init fdt_scan_reserved_mem(void)
 			continue;
 
 		if (dynamic_nodes_cnt == MAX_RESERVED_REGIONS) {
+			dq_stop("preflight", "capacity", -ENOSPC);
 			pr_err("too many defined dynamic regions, skip '%s'\n",
 			       uname);
 			continue;
@@ -379,6 +403,12 @@ int __init fdt_scan_reserved_mem(void)
 		dynamic_nodes[dynamic_nodes_cnt] = child;
 		dynamic_nodes_cnt++;
 	}
+#ifdef CONFIG_ARM64_ONELI_DIRECT_QEMU
+	if (count!=DQ_FIXED || dynamic_nodes_cnt!=DQ_POOLS)
+		dq_stop("fixed-count", "reserved-memory", -EINVAL);
+	oneli_direct_header_protect();
+	dq_check_fixed("early");
+#endif
 	for (int i = 0; i < dynamic_nodes_cnt; i++) {
 		const char *uname;
 		int err;
@@ -386,9 +416,15 @@ int __init fdt_scan_reserved_mem(void)
 		child = dynamic_nodes[i];
 		uname = fdt_get_name(fdt, child, NULL);
 		err = __reserved_mem_alloc_size(child, uname);
+		if (dq_enabled() && err)
+			dq_stop("allocation", uname, err);
 		if (!err)
 			count++;
 	}
+#ifdef CONFIG_ARM64_ONELI_DIRECT_QEMU
+	if (dq_dynamic_count!=DQ_POOLS || reserved_mem_count!=DQ_POOLS)
+		dq_stop("registration-count", "reserved-memory", -EINVAL);
+#endif
 	total_reserved_mem_cnt = count;
 	return 0;
 }
@@ -517,7 +553,12 @@ static int __init __reserved_mem_alloc_size(unsigned long node, const char *unam
 		return -ENOMEM;
 	}
 
-	fdt_fixup_reserved_mem_node(node, base, size);
+#ifdef CONFIG_ARM64_ONELI_DIRECT_QEMU
+	dq_allocated(uname,base,size,align);
+#endif
+	ret = fdt_fixup_reserved_mem_node(node, base, size);
+	if (dq_enabled() && ret)
+		dq_stop("dynamic-fixup", uname, ret);
 	fdt_init_reserved_mem_node(node, uname, base, size);
 
 	return 0;
@@ -641,6 +682,7 @@ static void __init fdt_init_reserved_mem_node(unsigned long node, const char *un
 	struct reserved_mem *rmem = &reserved_mem[reserved_mem_count];
 
 	if (reserved_mem_count == total_reserved_mem_cnt) {
+		dq_stop("registration-capacity", uname, -ENOSPC);
 		pr_err("not enough space for all defined regions, skip '%s'\n",
 		       uname);
 		return;
@@ -653,6 +695,9 @@ static void __init fdt_init_reserved_mem_node(unsigned long node, const char *un
 	nomap = of_get_flat_dt_prop(node, "no-map", NULL) != NULL;
 
 	err = __reserved_mem_init_node(rmem, node);
+	if (dq_enabled() && err &&
+	    (err != -ENODEV || of_flat_dt_is_compatible(node,"shared-dma-pool")))
+		dq_stop("registration", uname, err);
 	if (err != 0 && err != -ENODEV) {
 		pr_info("node %s compatible matching fail\n", rmem->name);
 		rmem->name = NULL;

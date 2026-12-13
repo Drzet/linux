@@ -44,6 +44,7 @@
 #include <linux/sizes.h>
 #include <linux/dma-map-ops.h>
 #include <linux/cma.h>
+#include <linux/oneli_direct_qemu.h>
 #include <linux/nospec.h>
 
 #ifdef CONFIG_CMA_SIZE_MBYTES
@@ -557,6 +558,9 @@ static int __init rmem_cma_setup(unsigned long node, struct reserved_mem *rmem)
 		return -EINVAL;
 	}
 
+	/* Inject failure in the actual callback, before any registration. */
+	if (dq_fault(DQ_REG_FAIL) && default_cma)
+		return -EIO;
 	ret = cma_init_reserved_mem(rmem->base, rmem->size, 0, rmem->name, &cma);
 	if (ret) {
 		pr_err("Reserved memory: unable to setup CMA region\n");
@@ -572,8 +576,13 @@ static int __init rmem_cma_setup(unsigned long node, struct reserved_mem *rmem)
 		&rmem->base, (unsigned long)rmem->size / SZ_1M);
 
 	ret = dma_contiguous_insert_area(cma);
-	if (ret)
+	if (ret) {
+		dq_stop("registration-list", rmem->name, ret);
 		pr_warn("Couldn't store CMA reserved area.");
+	}
+	if (dq_enabled())
+		pr_info("DQ REGISTER name=%s base=%llx size=%llx default=%d\n", rmem->name,
+			(unsigned long long)rmem->base,(unsigned long long)rmem->size,default_cma);
 
 	return 0;
 }

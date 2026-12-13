@@ -15,6 +15,9 @@
 #include <asm/tlbflush.h>
 
 #include "pi.h"
+#ifdef CONFIG_ARM64_ONELI_DIRECT_QEMU
+#include "oneli-direct-qemu.h"
+#endif
 
 extern const u8 __eh_frame_start[], __eh_frame_end[];
 
@@ -250,6 +253,11 @@ asmlinkage phys_addr_t __init early_map_kernel(u64 boot_status, phys_addr_t fdt)
 	phys_addr_t mapped_end = fdt;
 	void *fdt_mapped = (void *)fdt;
 
+	/* The synthetic profile has an independently checked loader envelope. */
+#ifdef CONFIG_ARM64_ONELI_DIRECT_QEMU
+	if (fdt < DQ_BOOT_LOW || fdt > DQ_BOOT_END-MAX_DT || fdt % 8)
+		for (;;) cpu_relax();
+#endif
 	if (!IS_ENABLED(CONFIG_ARM64_ONELI_FDT_TEST) || oneli_fdt_test_can_map(fdt))
 		fdt_mapped = map_fdt(fdt, &mapped_end);
 
@@ -260,6 +268,12 @@ asmlinkage phys_addr_t __init early_map_kernel(u64 boot_status, phys_addr_t fdt)
 		fdt = oneli_fdt_test_select(fdt, mapped_end);
 		fdt_mapped = (void *)fdt;
 	}
+
+#ifdef CONFIG_ARM64_ONELI_DIRECT_QEMU
+	/* No substitution. Reject malformed or out-of-envelope input before chosen. */
+	if (!dq_pi_ok(fdt_mapped, mapped_end))
+		for (;;) cpu_relax();
+#endif
 
 	/* Parse the command line for CPU feature overrides */
 	chosen = IS_ENABLED(CONFIG_ARM64_ONELI_FDT_TEST) &&

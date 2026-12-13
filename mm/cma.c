@@ -26,6 +26,7 @@
 #include <linux/string_choices.h>
 #include <linux/log2.h>
 #include <linux/cma.h>
+#include <linux/oneli_direct_qemu.h>
 #include <linux/highmem.h>
 #include <linux/io.h>
 #include <linux/kmemleak.h>
@@ -145,6 +146,11 @@ static void __init cma_activate_area(struct cma *cma)
 	struct cma_memrange *cmr;
 	unsigned long bitmap_count, count;
 
+	/* Enter the real activation failure path before exposing pages. */
+	if (dq_fault(DQ_ACT_FAIL) && !strcmp(cma->name,"linux,cma")) {
+		allocrange=0;
+		goto cleanup;
+	}
 	for (allocrange = 0; allocrange < cma->nranges; allocrange++) {
 		cmr = &cma->ranges[allocrange];
 		early_pfn[allocrange] = cmr->early_pfn;
@@ -181,10 +187,15 @@ static void __init cma_activate_area(struct cma *cma)
 	spin_lock_init(&cma->mem_head_lock);
 #endif
 	set_bit(CMA_ACTIVATED, &cma->flags);
+	if (dq_enabled())
+		pr_info("DQ ACTIVE name=%s base=%llx size=%lx\n",cma->name,
+			(unsigned long long)cma_get_base(cma),cma_get_size(cma));
 
 	return;
 
 cleanup:
+	/* Do not enter cleanup's page release for a required area. */
+	dq_stop("activation", cma->name, -EINVAL);
 	for (r = 0; r < allocrange; r++)
 		bitmap_free(cma->ranges[r].bitmap);
 
@@ -209,8 +220,16 @@ static int __init cma_init_reserved_areas(void)
 {
 	int i;
 
+	if (dq_enabled() && cma_area_count!=14)
+		dq_stop("activation-count", "cma", -EINVAL);
 	for (i = 0; i < cma_area_count; i++)
 		cma_activate_area(&cma_areas[i]);
+	if (dq_enabled()) {
+		for (i=0;i<cma_area_count;i++)
+			if (!test_bit(CMA_ACTIVATED,&cma_areas[i].flags))
+				dq_stop("activation-state",cma_areas[i].name,-EINVAL);
+		pr_info("DQ ACTIVATION PASS count=14\n");
+	}
 
 	return 0;
 }

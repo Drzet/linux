@@ -1,0 +1,68 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* R51 producer blob f676b2d28632733a1296c0cd5356b059bacb86c1;
+ * synthetic R53 fixture values only. Keep source order.
+ */
+#define DQ_FIXED 42
+#define DQ_POOLS 14
+struct dq_fixed_spec { const char *name; u64 base,size; bool nomap; };
+struct dq_pool_spec { const char *name; u64 size,align,start,end; bool def; };
+static const struct dq_fixed_spec dq_fixed_specs[DQ_FIXED] = {
+	{"hyp_mem@80000000", 0x80000000ULL, 0x600000ULL, 1},
+	{"xbl_dt_log_mem@80600000", 0x80600000ULL, 0x40000ULL, 1},
+	{"xbl_ramdump_mem@80640000", 0x80640000ULL, 0x180000ULL, 1},
+	{"xbl_sc_mem@807c0000", 0x807c0000ULL, 0x40000ULL, 1},
+	{"aop_image_mem@80800000", 0x80800000ULL, 0x60000ULL, 1},
+	{"aop_cmd_db_mem@80860000", 0x80860000ULL, 0x20000ULL, 1},
+	{"aop_config_mem@80880000", 0x80880000ULL, 0x20000ULL, 1},
+	{"tme_crash_dump_mem@808a0000", 0x808a0000ULL, 0x40000ULL, 1},
+	{"tme_log_mem@808e0000", 0x808e0000ULL, 0x4000ULL, 1},
+	{"uefi_log_mem@808e4000", 0x808e4000ULL, 0x10000ULL, 1},
+	{"smem@80900000", 0x80900000ULL, 0x200000ULL, 1},
+	{"cpucp_fw_mem@80b00000", 0x80b00000ULL, 0x100000ULL, 1},
+	{"cdsp_secure_heap@80c00000", 0x80c00000ULL, 0x4600000ULL, 1},
+	{"slpi_mem@88000000", 0x88000000ULL, 0x1900000ULL, 1},
+	{"cdsp_mem@89900000", 0x89900000ULL, 0x2000000ULL, 1},
+	{"ipa_fw_mem@8b900000", 0x8b900000ULL, 0x10000ULL, 1},
+	{"ipa_gsi_mem@8b910000", 0x8b910000ULL, 0xa000ULL, 1},
+	{"gpu_micro_code_mem@8b91a000", 0x8b91a000ULL, 0x2000ULL, 1},
+	{"spss_region_mem@8ba00000", 0x8ba00000ULL, 0x180000ULL, 1},
+	{"spu_tz_shared_mem@8bb80000", 0x8bb80000ULL, 0x60000ULL, 1},
+	{"spu_modem_shared_mem@8bbe0000", 0x8bbe0000ULL, 0x20000ULL, 1},
+	{"mpss_mem@8bc00000", 0x8bc00000ULL, 0x13200000ULL, 1},
+	{"cvp_mem@9ee00000", 0x9ee00000ULL, 0x700000ULL, 1},
+	{"camera_mem@9f500000", 0x9f500000ULL, 0x800000ULL, 1},
+	{"xbl_sc_mem2@a6e00000", 0xa6e00000ULL, 0x40000ULL, 1},
+	{"global_sync_mem@a6f00000", 0xa6f00000ULL, 0x100000ULL, 1},
+	{"oem_vm_mem@bb000000", 0xbb000000ULL, 0x5000000ULL, 1},
+	{"qheebsp_reserved_mem@e0000000", 0xe0000000ULL, 0x600000ULL, 1},
+	{"cpusys_vm_mem@e0600000", 0xe0600000ULL, 0x400000ULL, 1},
+	{"hyp_reserved_mem@e0a00000", 0xe0a00000ULL, 0x100000ULL, 1},
+	{"trust_ui_vm_mem@e0b00000", 0xe0b00000ULL, 0x4af3000ULL, 1},
+	{"trust_ui_vm_qrtr@e55f3000", 0xe55f3000ULL, 0x9000ULL, 1},
+	{"trust_ui_vm_vblk0_ring@e55fc000", 0xe55fc000ULL, 0x4000ULL, 1},
+	{"trust_ui_vm_swiotlb@e5600000", 0xe5600000ULL, 0x100000ULL, 1},
+	{"tz_stat_mem@e8800000", 0xe8800000ULL, 0x100000ULL, 1},
+	{"tags_mem@e8900000", 0xe8900000ULL, 0x1200000ULL, 1},
+	{"qtee_mem@e9b00000", 0xe9b00000ULL, 0x500000ULL, 1},
+	{"adsp_mem@85700000", 0x85700000ULL, 0x2800000ULL, 1},
+	{"video_mem@9fd00000", 0x9fd00000ULL, 0x700000ULL, 1},
+	{"splash_region@b8000000", 0xb8000000ULL, 0x2b00000ULL, 0},
+	{"mmi_annotate_mem_region@adfff000", 0xadfff000ULL, 0x1000ULL, 1},
+	{"ramoops_mem@ae000000", 0xae000000ULL, 0x60000ULL, 1},
+};
+static const struct dq_pool_spec dq_pool_specs[DQ_POOLS] = {
+	{"sp_region", 16777216ULL, 4194304ULL, 0x0ULL, 0xffffffffULL, 0},
+	{"linux,cma", 33554432ULL, 4194304ULL, 0x0ULL, 0xffffffffULL, 1},
+	{"va_md_mem_region", 16777216ULL, 0ULL, 0x100000000ULL, 0xffffffffffffffffULL, 0},
+	{"user_contig_region", 16777216ULL, 4194304ULL, 0x0ULL, 0xffffffffULL, 0},
+	{"qseecom_region", 20971520ULL, 4194304ULL, 0x0ULL, 0xffffffffULL, 0},
+	{"non_secure_display_region", 171966464ULL, 4194304ULL, 0x0ULL, 0xffffffffULL, 0},
+	{"demura_heap_region", 41943040ULL, 4194304ULL, 0x100000000ULL, 0xffffffffffffffffULL, 0},
+	{"qseecom_ta_region", 33554432ULL, 4194304ULL, 0x0ULL, 0xffffffffULL, 0},
+	{"cnss_wlan_region", 33554432ULL, 4194304ULL, 0x0ULL, 0xffffffffULL, 0},
+	{"audio_cma_region", 29360128ULL, 4194304ULL, 0x0ULL, 0xffffffffULL, 0},
+	{"adsp_heap_region", 12582912ULL, 4194304ULL, 0x0ULL, 0xffffffffULL, 0},
+	{"sdsp_region", 8388608ULL, 4194304ULL, 0x0ULL, 0xffffffffULL, 0},
+	{"cdsp_eva_region", 4194304ULL, 4194304ULL, 0x0ULL, 0xffffffffULL, 0},
+	{"mem_dump_region", 50331648ULL, 4194304ULL, 0x0ULL, 0x1ffffffffULL, 0},
+};
