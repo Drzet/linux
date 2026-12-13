@@ -311,6 +311,25 @@ static bool no_children(const void *t, int n)
 {
 	return fdt_first_subnode(t,n)==-FDT_ERR_NOTFOUND;
 }
+/* The adapter only uses absolute paths. Unlike the public libfdt path
+ * resolver this cannot recurse through firmware-supplied aliases. */
+static int absolute_path(const void *t,const char *path)
+{
+	int offset=0;
+	if (!path || *path!='/')
+		return -FDT_ERR_BADPATH;
+	while (*path) {
+		const char *end;
+		while (*path=='/') path++;
+		if (!*path) break;
+		end=strchr(path,'/');
+		if (!end) end=path+strlen(path);
+		offset=fdt_subnode_offset_namelen(t,offset,path,end-path);
+		if (offset<0) return offset;
+		path=end;
+	}
+	return offset;
+}
 static bool no_unknown_memory(const void *t)
 {
 	int n;
@@ -323,15 +342,15 @@ static bool no_unknown_memory(const void *t)
 		else if (!strncmp(name,"reserved-memory@",16)) return false;
 	}
 	if (chosen!=1 || rm!=1) return false;
-	n=fdt_path_offset(t,"/ddr-regions");
+	n=absolute_path(t,"/ddr-regions");
 	if (n>=0 && (!no_children(t,n) ||
 	    !KEYS(t,n,"phandle","linux,phandle","name")))
 		return false;
-	n=fdt_path_offset(t,"/mem-offline");
+	n=absolute_path(t,"/mem-offline");
 	if (n>=0 && status_ok(t,n))
 		return false;
-	return fdt_path_offset(t,"/firmware/efi")<0 &&
-		fdt_path_offset(t,"/chosen@0")<0;
+	return absolute_path(t,"/firmware/efi")<0 &&
+		absolute_path(t,"/chosen@0")<0;
 }
 static bool memory(const void *t, int chosen, struct work *w, u64 limit)
 {
@@ -469,12 +488,12 @@ static bool chosen_ok(const void *fw, int n, const void *t,
 	if (console) {
 		if (!exact(fw,n,"stdout-path","/soc/qcom,qup_uart@99c000:115200n8") &&
 		    !(exact(fw,n,"stdout-path","serial0:115200n8") &&
-		      exact(fw,fdt_path_offset(fw,"/aliases"),"serial0",
+		      exact(fw,absolute_path(fw,"/aliases"),"serial0",
 			    "/soc/qcom,qup_uart@99c000")))
 			return false;
 	}
-	if (!exact(t,fdt_path_offset(t,CH),"stdout-path","serial0:115200n8") ||
-	    !exact(t,fdt_path_offset(t,"/aliases"),"serial0",
+	if (!exact(t,absolute_path(t,CH),"stdout-path","serial0:115200n8") ||
+	    !exact(t,absolute_path(t,"/aliases"),"serial0",
 		   "/soc@0/geniqup@9c0000/serial@99c000"))
 		return false;
 	const void *seed=prop(fw,n,"kaslr-seed",&len);
@@ -512,7 +531,7 @@ static bool add_span(void *s,struct region r,bool nomap)
 		}
 	}
 	name[i]=0;
-	int n=fdt_add_subnode(s,fdt_path_offset(s,RM),name);
+	int n=fdt_add_subnode(s,absolute_path(s,RM),name);
 	fdt64_t reg[]={cpu_to_fdt64(r.start),cpu_to_fdt64(r.end-r.start)};
 	return n>=0 && !fdt_setprop(s,n,"reg",reg,sizeof(reg)) &&
 		(!nomap || !fdt_setprop(s,n,"no-map",NULL,0));
@@ -589,16 +608,45 @@ static bool placeholder(const char *name)
 	static const char names[][48]={
 		"qheebsp_reserved_region@e0000000","trust_ui_vm_region@e0b00000",
 		"trust_ui_vm_qrtr@e55f3000","trust_ui_vm_vblk0_ring@e55fc000",
-		"trust_ui_vm_swiotlb@e5600000","trusted_apps_region@ea000000",
-		"trusted_apps_ext_region@ed900000"
+		"trust_ui_vm_swiotlb@e5600000"
 	};
 	return key_in(name,names,sizeof(names)/sizeof(*names));
+}
+/* Offline base0/PVT3 confirms these two zero-extent nodes. Values are
+ * from pinned Cape source, not the sanitized report (which has lengths).
+ * No reg/size means OF allocates nothing; the labels are not native
+ * consumers. Reject an allocated or differently labelled live node. */
+static bool placeholder_ok(const void *fw,int n,const char *name,bool nomap)
+{
+	int len;
+	const u8 *label=prop(fw,n,"gunyah-label",&len);
+	if (!placeholder(name) || !nomap)
+		return false;
+	if (label) {
+		u64 expected=!strcmp(name,"trust_ui_vm_vblk0_ring@e55fc000")?0x11:
+			     !strcmp(name,"trust_ui_vm_swiotlb@e5600000")?0x12:0;
+		return expected && len==4 && be32(label)==expected &&
+			KEYS(fw,n,"no-map","status","name","phandle","linux,phandle","gunyah-label");
+	}
+	return KEYS(fw,n,"no-map","status","name","phandle","linux,phandle");
+}
+/* Exact PVT3 splash exclusion. The report retains the label length, not
+ * its value. Treat only a well-formed 19-byte string as metadata on this
+ * exact named range; never carry the label or activate a stock consumer. */
+static bool splash_label(const void *fw,int n,const char *name,struct region r)
+{
+	int len;
+	const char *v=prop(fw,n,"label",&len);
+	return !strcmp(name,"splash_region") && r.start==0xb8000000 &&
+		r.end-r.start==0x2b00000 && !has(fw,n,"compatible") &&
+		v && len==19 && !v[len-1] && !memchr(v,0,len-1) &&
+		KEYS(fw,n,"reg","label","no-map","status","name","phandle","linux,phandle");
 }
 static enum oneli_fdt_status reservations(const void *t,const void *fw,void *s,
 					  struct work *w,const struct placement *p,
 					  struct region initrd)
 {
-	int n, len, rm=fdt_path_offset(t,RM), fm=fdt_path_offset(fw,RM);
+	int n, len, rm=absolute_path(t,RM), fm=absolute_path(fw,RM);
 	struct region source=p->source;
 	if (rm<0 || fm<0 || !cells2(t,rm) || !cells2(fw,fm) ||
 	    !flag(t,rm,"ranges") || !flag(fw,fm,"ranges") ||
@@ -632,11 +680,14 @@ static enum oneli_fdt_status reservations(const void *t,const void *fw,void *s,
 		const u8 *v=prop(fw,n,"reg",&len);
 		if (!v) {
 			if (!has(fw,n,"size")) {
-				if (!placeholder(name) || !nomap ||
-				    !KEYS(fw,n,"no-map","status","name","phandle","linux,phandle"))
+				if (!placeholder_ok(fw,n,name,nomap))
 					return ONELI_UNSUPPORTED;
 				continue;
 			}
+			/* A live allocation of a formerly unallocated secure node
+			 * is outside the reviewed policy, even without its label. */
+			if (placeholder(name))
+				return ONELI_UNSUPPORTED;
 			/* Only standard reusable CMA pools, without downstream
 			 * references/unknown allocation semantics. */
 			if (nomap || !flag(fw,n,"reusable") ||
@@ -651,6 +702,8 @@ static enum oneli_fdt_status reservations(const void *t,const void *fw,void *s,
 			continue;
 		}
 		struct region r;
+		if (placeholder(name))
+			return ONELI_UNSUPPORTED;
 		if (len!=16 || !pair(v,p->limit,&r) || !aligned(r) ||
 		    !insert(r,w->stock,&w->ns,MAX_STOCK))
 			return ONELI_RESERVATION;
@@ -664,7 +717,8 @@ static enum oneli_fdt_status reservations(const void *t,const void *fw,void *s,
 				  "linux,phandle","record-size","console-size","pmsg-size",
 				  "ftrace-size","mem-type","ecc-size"))
 				return ONELI_UNSUPPORTED;
-		} else if (!KEYS(fw,n,"reg","no-map","compatible","status","name",
+		} else if (!splash_label(fw,n,name,r) &&
+			   !KEYS(fw,n,"reg","no-map","compatible","status","name",
 				 "phandle","linux,phandle"))
 			return ONELI_UNSUPPORTED;
 		if (intersects(w,r)) {
@@ -778,7 +832,7 @@ static enum oneli_fdt_status dynamic(const void *fw,void *s,struct work *w,
 	}
 	for (unsigned j=w->nd;j>0;j--) {
 		int n=w->pools[j-1];
-		int dst=fdt_add_subnode(s,fdt_path_offset(s,RM),fdt_get_name(fw,n,NULL));
+		int dst=fdt_add_subnode(s,absolute_path(s,RM),fdt_get_name(fw,n,NULL));
 		static const char keys[][48]={"compatible","size","alignment",
 			"alloc-ranges","reusable","linux,cma-default"};
 		if (dst<0) return ONELI_SPACE;
@@ -791,7 +845,7 @@ static enum oneli_fdt_status dynamic(const void *fw,void *s,struct work *w,
 static enum oneli_fdt_status stage(const void *t,const void *fw,void *s,size_t cap,
 				    struct work *w,const struct placement *p)
 {
-	int n=fdt_path_offset(fw,CH), dst;
+	int n=absolute_path(fw,CH), dst;
 	struct region ir;
 	bool nokaslr;
 	if (!identity(fw)) return ONELI_IDENTITY;
@@ -807,14 +861,14 @@ static enum oneli_fdt_status stage(const void *t,const void *fw,void *s,size_t c
 		w->cells[2*i]=cpu_to_fdt64(w->banks[i].start);
 		w->cells[2*i+1]=cpu_to_fdt64(w->banks[i].end-w->banks[i].start);
 	}
-	dst=fdt_path_offset(s,MEM);
+	dst=absolute_path(s,MEM);
 	if (dst<0 || fdt_setprop(s,dst,"reg",w->cells,w->nb*16))
 		return ONELI_SPACE;
 	/* Use the conventional memory name; unit address in linked
 	 * placeholder is not a recovered firmware bank address. */
 	if (fdt_set_name(s,dst,"memory"))
 		return ONELI_SPACE;
-	dst=fdt_path_offset(s,CH);
+	dst=absolute_path(s,CH);
 	if (dst<0 || !copy_prop(s,dst,fw,n,"bootargs") ||
 	    fdt_setprop_u64(s,dst,"linux,initrd-start",ir.start) ||
 	    fdt_setprop_u64(s,dst,"linux,initrd-end",ir.end))
@@ -881,7 +935,7 @@ static struct result adapt(struct input t,struct input fw,struct buffer out,
 }
 static void retire_seeds(void *fw)
 {
-	int n=fdt_path_offset(fw,CH);
+	int n=absolute_path(fw,CH);
 	static const char keys[][48]={"kaslr-seed","rng-seed"};
 	for (unsigned i=0;i<sizeof(keys)/sizeof(*keys);i++) {
 		int len;

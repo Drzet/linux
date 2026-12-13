@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <linux/mm.h>
 #include <linux/pageblock-flags.h>
+#include <linux/cma.h>
 #include <asm/cpufeature.h>
 #include <asm/sysreg.h>
 #include "pi.h"
@@ -53,9 +54,9 @@ phys_addr_t oneli_fdt_test_select(phys_addr_t fdt, phys_addr_t mapped_end)
 	struct placement p={
 		.image={(u64)_text,(u64)_end},
 		.limit=phys_limit(),
-		/* pageblock_order is fixed by native 4 KiB configuration;
-		 * assert CI's PAGE_BLOCK_MAX_ORDER and no variable hugepage order. */
-		.cma_align=PAGE_SIZE*(1ULL<<CONFIG_PAGE_BLOCK_MAX_ORDER),
+		/* Match rmem_cma_validate, not the upper pageblock order.
+		 * The option excludes variable hugepage pageblock order. */
+		.cma_align=CMA_MIN_ALIGNMENT_BYTES,
 	};
 	if (!rounded((struct region){fdt,fdt+bytes},p.limit,&p.source)) {
 		r->status=ONELI_PLACEMENT;

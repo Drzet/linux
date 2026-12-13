@@ -1532,6 +1532,7 @@ config ARM64_ONELI_FDT_TEST
 	depends on ARCH_QCOM && ARM64_4K_PAGES && OF_EARLY_FLATTREE
 	depends on RANDOMIZE_BASE && SYSFS && DMA_CMA
 	depends on !CMDLINE_FORCE && !CMDLINE_EXTEND && !BOOT_CONFIG
+	depends on !HUGETLB_PAGE_SIZE_VARIABLE
 	help
 	  Reconcile bounded Motorola Oneli firmware runtime data into the
 	  linked native board tree before ARM64 PI consumers. Reject
