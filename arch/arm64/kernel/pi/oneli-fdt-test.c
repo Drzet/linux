@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <linux/mm.h>
+#include <linux/pageblock-flags.h>
 #include "pi.h"
 #include "oneli-fdt-test.h"
 
@@ -7,34 +8,66 @@ extern u8 oneli_fdt_template[], oneli_fdt_template_end[];
 extern u8 oneli_fdt_scratch[], oneli_fdt_scratch_end[];
 extern u8 oneli_fdt_output[], oneli_fdt_output_end[];
 
+static struct oneli_fdt_report *report(void)
+{
+	return (void *)(oneli_fdt_output_end-sizeof(struct oneli_fdt_report));
+}
+static u64 phys_limit(void)
+{
+	u64 mmfr0=read_sysreg(id_aa64mmfr0_el1);
+	u64 parange=cpuid_feature_extract_unsigned_field(mmfr0,
+							 ID_AA64MMFR0_EL1_PARANGE_SHIFT);
+	unsigned bits=id_aa64mmfr0_parange_to_phys_shift(parange);
+	if (bits>CONFIG_ARM64_PA_BITS) bits=CONFIG_ARM64_PA_BITS;
+	return 1ULL<<bits;
+}
+bool oneli_fdt_test_can_map(phys_addr_t fdt)
+{
+	u64 limit=phys_limit();
+	return fdt && !(fdt%8) && fdt<=limit-MAX_DT &&
+		(fdt<(u64)_text || fdt>=(u64)_end);
+}
+bool oneli_fdt_test_input_valid(void)
+{
+	return report()->valid;
+}
 phys_addr_t oneli_fdt_test_select(phys_addr_t fdt, phys_addr_t mapped_end)
 {
-	unsigned long image_start = (unsigned long)_text;
-	unsigned long image_end = (unsigned long)_end;
-	unsigned long source = fdt & PAGE_MASK;
-	unsigned long source_end;
-	struct placement placement;
-
-	if (mapped_end < fdt || mapped_end - fdt < FDT_TEST_BYTES ||
-	    fdt > ULONG_MAX - FDT_TEST_BYTES - (PAGE_SIZE - 1))
+	struct oneli_fdt_report *r=report();
+	size_t bytes;
+	r->status=ONELI_BOUNDS;
+	r->valid=0;
+	if (!oneli_fdt_test_can_map(fdt) || mapped_end<fdt ||
+	    mapped_end-fdt<sizeof(struct fdt_header))
 		return fdt;
 
-	source_end = PAGE_ALIGN(fdt + FDT_TEST_BYTES);
-
-	if (source < image_end && image_start < source_end)
+	/* The loader must supply actual initialized RAM at x0. The ID
+	 * mapping limits addressability; it does not prove backing. */
+	struct input mapped={(void *)fdt,mapped_end-fdt};
+	r->status=ONELI_MALFORMED;
+	if (!valid_tree(mapped,&bytes))
 		return fdt;
-
-	placement = (struct placement){
-		.image = { image_start, image_end - image_start },
-		.source = { source, source_end - source },
+	r->valid=1;
+	struct placement p={
+		.image={(u64)_text,(u64)_end},
+		.limit=phys_limit(),
+		/* pageblock_order is fixed by native 4 KiB configuration;
+		 * assert CI's PAGE_BLOCK_MAX_ORDER and no variable hugepage order. */
+		.cma_align=PAGE_SIZE*(1ULL<<CONFIG_PAGE_BLOCK_MAX_ORDER),
 	};
-
-	return select_fdt((struct input){ oneli_fdt_template,
-				oneli_fdt_template_end - oneli_fdt_template },
-			  (struct input){ (void *)fdt, mapped_end - fdt },
-			  (struct buffer){ oneli_fdt_output,
-				oneli_fdt_output_end - oneli_fdt_output },
-			  (struct buffer){ oneli_fdt_scratch,
-				oneli_fdt_scratch_end - oneli_fdt_scratch },
-			  &placement);
+	if (!rounded((struct region){fdt,fdt+bytes},p.limit,&p.source)) {
+		r->status=ONELI_PLACEMENT;
+		return fdt;
+	}
+	struct result result=adapt(
+		(struct input){oneli_fdt_template,oneli_fdt_template_end-oneli_fdt_template},
+		(struct input){(void *)fdt,bytes},
+		(struct buffer){oneli_fdt_output,(u8 *)r-oneli_fdt_output},
+		(struct buffer){oneli_fdt_scratch,oneli_fdt_scratch_end-oneli_fdt_scratch},
+		&p);
+	r->status=result.status;
+	if (result.status!=ONELI_SELECTED)
+		return fdt;
+	retire_seeds((void *)fdt);
+	return (phys_addr_t)oneli_fdt_output;
 }

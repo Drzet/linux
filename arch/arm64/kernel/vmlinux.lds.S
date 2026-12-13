@@ -283,7 +283,7 @@ SECTIONS
 	}
 	.init.oneli_fdt_scratch (NOLOAD) : ALIGN(PAGE_SIZE) {
 		__pi_oneli_fdt_scratch = .;
-		. += 112 * 1024;
+		. += 256 * 1024;
 		__pi_oneli_fdt_scratch_end = .;
 	}
 #endif
@@ -333,11 +333,11 @@ SECTIONS
 	.data.oneli_fdt : ALIGN(PAGE_SIZE) {
 		__pi_oneli_fdt_output = .;
 		BYTE(0)
-		. = __pi_oneli_fdt_output + 112 * 1024;
+		. = __pi_oneli_fdt_output + 256 * 1024;
 		__pi_oneli_fdt_output_end = .;
 	}
 	ASSERT(__pi_oneli_fdt_template_end > __pi_oneli_fdt_template &&
-	       __pi_oneli_fdt_template_end - __pi_oneli_fdt_template <= 112 * 1024,
+	       __pi_oneli_fdt_template_end - __pi_oneli_fdt_template <= 256 * 1024,
 	       "Oneli FDT template is missing or oversized")
 	ASSERT(__pi_oneli_fdt_template_end <= __pi_oneli_fdt_scratch &&
 	       __pi_oneli_fdt_scratch_end <= __init_end &&

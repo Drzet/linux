@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * Synthetic Oneli boot experiment. Only the exact Round 36 fixture schema
- * is accepted here. The board template is linked from the kernel build.
- * Transaction derived from Drzet/razr2022_nuc c2935c9b tests/boot-single.
+ * Native Oneli runtime contract. Reuses Round 36/37 bounded libfdt
+ * transaction and Round 38 source-entropy retirement. Firmware backing
+ * is a caller/ARM64 boot protocol obligation, not established by mapping.
+ * No firmware peripheral nodes or numeric phandles are transplanted.
  */
 #ifdef __KERNEL__
 #include <linux/libfdt.h>
@@ -17,375 +18,839 @@
 typedef uint64_t u64;
 typedef unsigned char u8;
 #endif
-// Adapted from boot-fit/probe.c and adapted.h (unaligned cells, exact strings,
-// two-bank checks, closed schema and transactional staging).
-#define RM "/reserved-memory"
-#define FW_ADSP RM "/adsp_region@85700000"
-#define ADSP RM "/memory@85700000"
-#define DSP "/soc@0/remoteproc@3000000"
-#define SPI "/soc@0/pinctrl@f100000/qup-spi13-cs-state"
-#define MEM "/memory@a0000000"
-#define CH "/chosen"
-#define LIMIT "linux,usable-memory-range"
-#define START "linux,initrd-start"
-#define END "linux,initrd-end"
-#define REF "test,adsp-region"
-#define SEED "kaslr-seed"
-#define BOOT "bootargs"
-#define WINDOW "alloc-ranges"
-#define POOL RM "/test-pool"
-#define SEC RM "/secure@a1200000"
-#define FIX RM "/fixed@a1400000"
-#define MIRROR RM "/header@100600000"
-#define MAX_DT (2u << 20)
-#define PAGE 4096u
-#define BLOCK 0x200000u
-#define HEADER_ADDR 0x100600000ULL
+#include "oneli-fdt-status.h"
 
-struct region { u64 start, size; };
-struct placement { struct region image, source; };
-struct memory {
-    struct region bank[2], usable[2], occupied[64], window;
-    unsigned count;
-};
+#define RM "/reserved-memory"
+#define CH "/chosen"
+#define MEM "/memory@a0000000"
+#define MAX_DT (2u << 20)
+#define CAP (256u << 10)
+#define META (16u << 10)
+#define PAGE 4096ULL
+#define BLOCK (2ULL << 20)
+#define MAX_BANKS 32
+#define MAX_FIXED 192
+#define MAX_STOCK 128
+#define MAX_POOLS 20
+#define MAX_HEADER 64
+#define MAX_NODES 8192
+#define MAX_PROPS 65536
+#define MAX_DEPTH 64
+#define CMD_BYTES 2048
+
+struct region { u64 start, end; };
 struct input { const void *p; size_t n; };
 struct buffer { void *p; size_t n; };
-enum error { OK, BOUNDS, FORMAT, SCHEMA, REFERENCE, RANGE, EXCLUDED, SPACE, INVALID };
-struct result { enum error error; void *tree; size_t bytes; };
+struct placement { struct region image, source; u64 limit, cma_align; };
+enum { NOMAP = 1, NATIVE = 2, PROTECTED = 4 };
+struct fixed { struct region r; unsigned flags; };
+struct work {
+	struct region physical[MAX_BANKS], banks[MAX_BANKS], stock[MAX_STOCK];
+	struct fixed fixed[MAX_FIXED];
+	fdt64_t cells[2*MAX_BANKS];
+	int pools[MAX_POOLS];
+	unsigned np, nb, nf, ns, nd;
+	unsigned default_cma;
+};
+struct result { enum oneli_fdt_status status; size_t bytes; bool valid; };
 
 static u64 be64(const void *p)
 {
-    fdt64_t x;
-    memcpy(&x, p, sizeof(x));
-    return fdt64_to_cpu(x);
+	fdt64_t x;
+	memcpy(&x, p, sizeof(x));
+	return fdt64_to_cpu(x);
 }
-
-static const void *get(const void *t, const char *path, const char *key, int size)
+static uint32_t be32(const void *p)
 {
-    int n = fdt_path_offset(t, path), len;
-    if (n < 0) return NULL;
-    const void *v = fdt_getprop(t, n, key, &len);
-    return v && len == size ? v : NULL;
+	fdt32_t x;
+	memcpy(&x, p, sizeof(x));
+	return fdt32_to_cpu(x);
 }
-
-static bool exact(const void *t, const char *path, const char *key, const char *s)
-{
-    size_t n = strlen(s)+1;
-    const void *v = get(t, path, key, n);
-    return v && !memcmp(v, s, n);
-}
-
-static bool valid(struct region r)
-{
-    return r.size && !(r.start % PAGE) && !(r.size % PAGE) && r.start <= (~0ULL)-r.size;
-}
-
-static bool contains(struct region r, struct region x)
-{
-    return valid(x) && valid(r) && x.start >= r.start && x.start+x.size <= r.start+r.size;
-}
-
-static bool in_bank(const struct memory *m, struct region x)
-{
-    return contains(m->usable[0], x) || contains(m->usable[1], x);
-}
-
-static bool free_span(const struct memory *m, struct region x)
-{
-    if (!in_bank(m, x)) return false;
-    for (unsigned i=0; i<m->count; i++) {
-        struct region y = m->occupied[i];
-        if (x.start < y.start+y.size && y.start < x.start+x.size) return false;
-    }
-    return true;
-}
-
-static bool protect(struct memory *m, struct region x)
-{
-    if (m->count >= 64 || !free_span(m, x)) return false;
-    m->occupied[m->count++] = x;
-    return true;
-}
-
-static struct region pair(const u8 *p)
-{
-    return (struct region){be64(p), be64(p+8)};
-}
-
-// Closed firmware grammar. Reject unknown nodes, duplicate properties,
-// extra reservations, and vendor references outside the single test link.
-static bool schema(const void *fw)
-{
-    static const struct {
-        char path[64];
-        char keys[8][32];
-    } rules[] = {
-        {"/", {"#address-cells", "#size-cells"}},
-        {"/memory", {"device_type", "reg"}},
-        {CH, {BOOT, START, END, LIMIT, SEED, REF}},
-        {RM, {"#address-cells", "#size-cells", "ranges"}},
-        {FW_ADSP, {"reg", "no-map", "phandle"}},
-        {SEC, {"reg", "no-map"}}, {FIX, {"reg"}},
-        {POOL, {"size", "alignment", WINDOW}},
-        {"/vendor-only", {"compatible"}},
-    };
-    unsigned seen = 0;
-    int n = -1;
-    while ((n = fdt_next_node(fw, n, NULL)) >= 0) {
-        char path[128];
-        if (fdt_get_path(fw, n, path, sizeof(path))) return false;
-        unsigned i=0;
-        for (; i<sizeof(rules)/sizeof(*rules); i++)
-            if (!strcmp(path, rules[i].path)) break;
-        if (i == sizeof(rules)/sizeof(*rules) || (seen & (1u<<i))) return false;
-        seen |= 1u<<i;
-        int off;
-        unsigned mask=0, expected=0;
-        while (rules[i].keys[expected][0]) expected++;
-        fdt_for_each_property_offset(off, fw, n) {
-            const char *key;
-            if (!fdt_getprop_by_offset(fw, off, &key, NULL)) return false;
-            unsigned j=0;
-            while (j<expected && strcmp(key, rules[i].keys[j])) j++;
-            if (j==expected || (mask & (1u<<j))) return false;
-            mask |= 1u<<j;
-        }
-        if (mask != (1u<<expected)-1) return false;
-    }
-    if (n != -FDT_ERR_NOTFOUND || seen != (1u<<(sizeof(rules)/sizeof(*rules)))-1) return false;
-    int rm = fdt_path_offset(fw, RM);
-    return fdt_address_cells(fw, 0)==2 && fdt_size_cells(fw, 0)==2 &&
-           fdt_address_cells(fw, rm)==2 && fdt_size_cells(fw, rm)==2 &&
-           get(fw, RM, "ranges", 0) && get(fw, SEC, "no-map", 0) &&
-           exact(fw, "/memory", "device_type", "memory") &&
-           exact(fw, "/vendor-only", "compatible", "test,discard") &&
-           fdt_num_mem_rsv(fw)==1;
-}
-
-static bool target(const void *t, const char *path, const char *src, const char *key)
-{
-    const fdt32_t *id = get(t, src, key, 4);
-    const u8 *r = get(t, path, "reg", 16);
-    return id && r && be64(r)==0x85700000 && be64(r+8)==0x2800000 &&
-           get(t, path, "no-map", 0) &&
-           fdt_node_offset_by_phandle(t, fdt32_ld(id)) == fdt_path_offset(t, path);
-}
-
-// Validate all static spans before testing the dynamic request. The bounded
-// top-down search predicts feasibility only. It never allocates physical RAM.
-static enum error ranges(const void *t, const void *fw, struct memory *m,
-                         const struct placement *placement)
-{
-    const u8 *banks=get(fw,"/memory","reg",32), *limits=get(fw,CH,LIMIT,32);
-    const u8 *start=get(fw,CH,START,8), *end=get(fw,CH,END,8);
-    if (!banks || !limits || !start || !end || be64(end)<=be64(start)) return RANGE;
-    for (unsigned i=0;i<2;i++) {
-        m->bank[i]=pair(banks+16*i);
-        m->usable[i]=pair(limits+16*i);
-        if (!contains(m->bank[i],m->usable[i])) return RANGE;
-    }
-    if (m->bank[0].start!=0x80000000 || m->bank[0].start+m->bank[0].size >= m->bank[1].start ||
-        !protect(m,(struct region){be64(start),be64(end)-be64(start)})) return RANGE;
-    int n, len, rm=fdt_path_offset(t,RM);
-    if (rm<0 || fdt_num_mem_rsv(t)!=0) return SCHEMA;
-    fdt_for_each_subnode(n,t,rm) {
-        const u8 *reg=fdt_getprop(t,n,"reg",&len);
-        if (!reg || len!=16 || !protect(m,pair(reg))) return RANGE;
-    }
-    struct region hdr;
-    if (fdt_get_mem_rsv(fw,0,&hdr.start,&hdr.size) || hdr.start!=HEADER_ADDR ||
-        !protect(m,hdr)) return RANGE;
-    const u8 *sec=get(fw,SEC,"reg",16), *fix=get(fw,FIX,"reg",16);
-    if (!sec || !fix || !protect(m,pair(sec)) || !protect(m,pair(fix)) ||
-        be64(sec)!=0xa1200000 || be64(fix)!=0xa1400000) return RANGE;
-    const u8 *window=get(fw,POOL,WINDOW,16), *sz=get(fw,POOL,"size",8);
-    const u8 *align=get(fw,POOL,"alignment",8);
-    if (!window || !sz || !align || be64(sz)!=BLOCK || be64(align)!=BLOCK) return SCHEMA;
-    m->window=pair(window);
-    if (!in_bank(m,m->window) || m->window.start%BLOCK || m->window.size%BLOCK ||
-        m->window.size>16*BLOCK) return RANGE;
-    if (placement) {
-        if (!protect(m, placement->image) || !protect(m, placement->source))
-            return RANGE;
-        /* The kernel scan no longer owns the original input. The request
-         * must be independent of that input's lifetime. */
-        const struct region protected[] = {placement->image, placement->source};
-        for (unsigned i = 0; i < 2; i++)
-            if (protected[i].start < m->window.start + m->window.size &&
-                m->window.start < protected[i].start + protected[i].size)
-                return RANGE;
-    }
-    for (u64 left=m->window.size; left; left-=BLOCK)
-        if (free_span(m,(struct region){m->window.start+left-BLOCK,BLOCK})) return OK;
-    return EXCLUDED;
-}
-
-static int copy_prop(void *dst, const char *path, const void *src, const char *from,
-                     const char *key)
-{
-    int len, n=fdt_path_offset(dst,path);
-    const void *p=fdt_getprop(src,fdt_path_offset(src,from),key,&len);
-    return !p || n<0 || fdt_setprop(dst,n,key,p,len);
-}
-
-static bool packed_tree(const void *fdt, size_t bytes)
-{
-    if (fdt_check_header(fdt) || fdt_version(fdt) != 17 ||
-        fdt_totalsize(fdt) != bytes ||
-        fdt_off_mem_rsvmap(fdt) != sizeof(struct fdt_header))
-        return false;
-
-    unsigned int offset = fdt_off_dt_struct(fdt);
-    int nr = fdt_num_mem_rsv(fdt);
-    if (nr < 0 || offset != sizeof(struct fdt_header) + (nr + 1) * 16 ||
-        fdt_off_dt_strings(fdt) != offset + fdt_size_dt_struct(fdt) ||
-        fdt_off_dt_strings(fdt) + fdt_size_dt_strings(fdt) != bytes)
-        return false;
-
-    int depth = 0, pos = 0;
-    bool closed = false;
-    for (;;) {
-        int next;
-        uint32_t tag = fdt_next_tag(fdt, pos, &next);
-        if (next < 0)
-            return false;
-        switch (tag) {
-        case FDT_BEGIN_NODE:
-            if (closed || (!depth && (pos || !fdt_get_name(fdt, pos, NULL) ||
-                                      *fdt_get_name(fdt, pos, NULL))))
-                return false;
-            depth++;
-            break;
-        case FDT_END_NODE:
-            if (!depth)
-                return false;
-            closed = !--depth;
-            break;
-        case FDT_PROP:
-            if (!depth || !fdt_getprop_by_offset(fdt, pos, NULL, NULL))
-                return false;
-            break;
-        case FDT_NOP:
-            break;
-        case FDT_END:
-            return closed && (unsigned int)next == fdt_size_dt_struct(fdt);
-        default:
-            return false;
-        }
-        pos = next;
-    }
-}
-
-static bool matches(const void *out, const char *path, const void *fw, const char *from,
-                    const char *key)
-{
-    int len;
-    const void *v=fdt_getprop(fw,fdt_path_offset(fw,from),key,&len);
-    const void *w=v ? get(out,path,key,len) : NULL;
-    return w && !memcmp(v,w,len);
-}
-
-static bool runtime_ok(const void *s, const void *fw, struct region hdr)
-{
-    struct region check;
-    const u8 *mirror=get(s,MIRROR,"reg",16);
-    if (!mirror || be64(mirror)!=hdr.start || be64(mirror+8)!=hdr.size ||
-        fdt_num_mem_rsv(s)!=1 || fdt_get_mem_rsv(s,0,&check.start,&check.size) ||
-        check.start!=hdr.start || check.size!=hdr.size) return false;
-    return matches(s,"/memory@80000000",fw,"/memory","reg") &&
-           matches(s,CH,fw,CH,BOOT) && matches(s,CH,fw,CH,SEED) &&
-           matches(s,CH,fw,CH,LIMIT) && matches(s,CH,fw,CH,START) &&
-           matches(s,CH,fw,CH,END) && matches(s,SEC,fw,SEC,"reg") &&
-           get(s,SEC,"no-map",0) && matches(s,FIX,fw,FIX,"reg") &&
-           matches(s,POOL,fw,POOL,"size") && matches(s,POOL,fw,POOL,"alignment") &&
-           matches(s,POOL,fw,POOL,WINDOW);
-}
-
-static enum error stage(const void *t, const void *fw, void *s, size_t cap,
-                        const struct placement *placement)
-{
-    if (!schema(fw)) return SCHEMA;
-    if (!target(fw,FW_ADSP,CH,REF) || !target(t,ADSP,DSP,"memory-region")) return REFERENCE;
-    int len;
-    const char *args=fdt_getprop(fw,fdt_path_offset(fw,CH),BOOT,&len);
-    const void *seed=get(fw,CH,SEED,8);
-    // Closed allowlist also excludes mem=, initrd=, nokaslr and early overrides.
-    if (!args || len<2 || len>128 || args[len-1] || memchr(args,0,len-1) ||
-        !(exact(fw,CH,BOOT,"console=tty0 test=one") || exact(fw,CH,BOOT,"console=tty0 test=two")) ||
-        !seed || !be64(seed)) return SCHEMA;
-    struct memory m={0};
-    enum error err=ranges(t,fw,&m,placement);
-    if (err) return err;
-    struct region hdr;
-    if (fdt_get_mem_rsv(fw,0,&hdr.start,&hdr.size) || fdt_open_into(t,s,cap) ||
-        fdt_add_mem_rsv(s,hdr.start,hdr.size) || copy_prop(s,MEM,fw,"/memory","reg")) return SPACE;
-    if (fdt_set_name(s,fdt_path_offset(s,MEM),"memory@80000000")) return SPACE;
-    const char keys[][32]={BOOT,LIMIT,START,END,SEED};
-    for (unsigned i=0;i<5;i++)
-        if (copy_prop(s,CH,fw,CH,keys[i])) return SPACE;
-    uint32_t local=fdt_get_phandle(s,fdt_path_offset(s,ADSP));
-    if (fdt_setprop_u32(s,fdt_path_offset(s,CH),REF,local)) return SPACE;
-    const char children[][64]={SEC,FIX,POOL,MIRROR};
-    for (unsigned i=0;i<4;i++)
-        if (fdt_add_subnode(s,fdt_path_offset(s,RM),children[i]+sizeof(RM))<0) return SPACE;
-    fdt64_t reg[]={cpu_to_fdt64(hdr.start),cpu_to_fdt64(hdr.size)};
-    if (fdt_setprop(s,fdt_path_offset(s,MIRROR),"reg",reg,sizeof(reg)) ||
-        copy_prop(s,SEC,fw,SEC,"reg") || copy_prop(s,SEC,fw,SEC,"no-map") ||
-        copy_prop(s,FIX,fw,FIX,"reg") || copy_prop(s,POOL,fw,POOL,"size") ||
-        copy_prop(s,POOL,fw,POOL,"alignment") || copy_prop(s,POOL,fw,POOL,WINDOW)) return SPACE;
-    if (fdt_pack(s) || !packed_tree(s,fdt_totalsize(s)) || !target(s,ADSP,CH,REF) ||
-        !target(s,ADSP,DSP,"memory-region") || !runtime_ok(s,fw,hdr)) return INVALID;
-    return OK;
-}
-
 static bool bounded(struct input a)
 {
-    return a.p && !((unsigned long)a.p%8) && a.n>=sizeof(struct fdt_header) && a.n<=MAX_DT &&
-           (unsigned long)a.p <= PTR_MAX-a.n;
+	return a.p && !((unsigned long)a.p % 8) &&
+		a.n >= sizeof(struct fdt_header) && a.n <= MAX_DT &&
+		(unsigned long)a.p <= PTR_MAX-a.n;
 }
-
-static struct result adapt(struct input t, struct input fw, struct buffer out,
-                           struct buffer tmp, const struct placement *placement)
+static bool overlap(struct region a, struct region b)
 {
-    struct input spans[]={t,fw,{out.p,out.n},{tmp.p,tmp.n}};
-    for (unsigned i=0;i<4;i++) {
-        if (!bounded(spans[i])) return (struct result){.error=BOUNDS};
-        unsigned long a=(unsigned long)spans[i].p;
-        for (unsigned j=0;j<i;j++) {
-            unsigned long b=(unsigned long)spans[j].p;
-            if (a<b+spans[j].n && b<a+spans[i].n) return (struct result){.error=BOUNDS};
-        }
-    }
-    for (unsigned i=0;i<2;i++) {
-        const void *p=spans[i].p;
-        if (!packed_tree(p,spans[i].n))
-            return (struct result){.error=FORMAT};
-    }
-    enum error err=stage(t.p,fw.p,tmp.p,tmp.n,placement);
-    size_t size=0;
-    if (!err) {
-        size=fdt_totalsize(tmp.p);
-        if (size>out.n) err=SPACE;
-        else memcpy(out.p,tmp.p,size);
-    }
-    volatile u8 *wipe=tmp.p;
-    for (size_t i=0;i<tmp.n;i++) wipe[i]=0;
-    if (err) return (struct result){.error=err};
-    return (struct result){OK,out.p,size};
+	return a.start < b.end && b.start < a.end;
 }
-
-
-#define FDT_TEST_BYTES 983
-
-static unsigned long select_fdt(struct input template, struct input mapped,
-                                struct buffer output, struct buffer scratch,
-                                const struct placement *placement)
+static bool within(struct region a, struct region b)
 {
-    unsigned long original = (unsigned long)mapped.p;
+	return b.start <= a.start && a.start < a.end && a.end <= b.end;
+}
+static bool equal(struct region a, struct region b)
+{
+	return a.start == b.start && a.end == b.end;
+}
+static bool region(u64 start, u64 size, u64 limit, struct region *r)
+{
+	if (!size || start >= limit || size > limit-start)
+		return false;
+	*r = (struct region){start,start+size};
+	return true;
+}
+static bool pair(const u8 *p, u64 limit, struct region *r)
+{
+	return region(be64(p), be64(p+8), limit, r);
+}
+static bool aligned(struct region r)
+{
+	return !(r.start % PAGE || r.end % PAGE);
+}
+static bool rounded(struct region r, u64 limit, struct region *out)
+{
+	if (r.end > limit-(PAGE-1) && r.end % PAGE)
+		return false;
+	*out = (struct region){r.start & ~(PAGE-1), (r.end+PAGE-1)&~(PAGE-1)};
+	return out->start < out->end && out->end <= limit;
+}
+static bool in_list(struct region r, const struct region *list, unsigned count)
+{
+	for (unsigned i=0; i<count; i++)
+		if (within(r,list[i]))
+			return true;
+	return false;
+}
+static bool insert(struct region r, struct region *list, unsigned *n, unsigned max)
+{
+	if (*n >= max)
+		return false;
+	for (unsigned i=0; i<*n; i++)
+		if (overlap(r,list[i]))
+			return false;
+	list[(*n)++] = r;
+	return true;
+}
+static bool in_bank(const struct work *w, struct region r)
+{
+	return in_list(r,w->banks,w->nb);
+}
+static bool whole_or_outside(const struct work *w, struct region r)
+{
+	if (in_bank(w,r))
+		return true;
+	for (unsigned i=0; i<w->nb; i++)
+		if (overlap(r,w->banks[i]))
+			return false;
+	return true;
+}
+static bool occupy(struct work *w, struct region r, unsigned flags)
+{
+	if (w->nf >= MAX_FIXED || !whole_or_outside(w,r))
+		return false;
+	for (unsigned i=0; i<w->nf; i++)
+		if (overlap(r,w->fixed[i].r))
+			return false;
+	w->fixed[w->nf++] = (struct fixed){r,flags};
+	return true;
+}
+/* Full FDT v17 walk; accept padding, NOPs and variable node/property counts.
+ * Check section extents and reservation terminator before libfdt traversal.
+ */
+static bool valid_tree(struct input a, size_t *bytes)
+{
+	const void *t = a.p;
+	unsigned total, rs, st, ss, zst, zss, nr=0;
+	int pos=0, depth=0;
+	unsigned nodes=0, props=0;
+	bool closed=false;
 
-    if (mapped.n < FDT_TEST_BYTES)
-        return original;
-    mapped.n = FDT_TEST_BYTES;
-    struct result result = adapt(template, mapped, output, scratch, placement);
-    return result.error ? original : (unsigned long)result.tree;
+	if (!bounded(a) || fdt_magic(t)!=FDT_MAGIC ||
+	    fdt_version(t)!=17 || fdt_last_comp_version(t)>17)
+		return false;
+	total=fdt_totalsize(t);
+	if (total<sizeof(struct fdt_header) || total>a.n || fdt_check_header(t))
+		return false;
+	rs=fdt_off_mem_rsvmap(t); st=fdt_off_dt_struct(t);
+	ss=fdt_off_dt_strings(t); zst=fdt_size_dt_struct(t); zss=fdt_size_dt_strings(t);
+	if (rs<sizeof(struct fdt_header) || rs%8 || st%4 ||
+	    rs>st || st>ss || ss>total || zst>ss-st || zss>total-ss)
+		return false;
+	for (;;) {
+		const u8 *p;
+		if (st-rs<16)
+			return false;
+		p=(const u8 *)t+rs;
+		rs+=16;
+		if (!be64(p) && !be64(p+8))
+			break;
+		if (!be64(p+8) || ++nr>MAX_HEADER)
+			return false;
+	}
+	for (;;) {
+		int next;
+		uint32_t tag=fdt_next_tag(t,pos,&next);
+		if (next<0 || (unsigned)next>zst)
+			return false;
+		switch (tag) {
+		case FDT_BEGIN_NODE:
+			if (closed || ++nodes>MAX_NODES || ++depth>MAX_DEPTH ||
+			    !fdt_get_name(t,pos,NULL) ||
+			    (depth==1 && (pos || *fdt_get_name(t,pos,NULL))))
+				return false;
+			break;
+		case FDT_END_NODE:
+			if (!depth)
+				return false;
+			closed=!--depth;
+			break;
+		case FDT_PROP:
+			if (!depth || ++props>MAX_PROPS ||
+			    !fdt_getprop_by_offset(t,pos,NULL,NULL))
+				return false;
+			break;
+		case FDT_NOP:
+			break;
+		case FDT_END:
+			if (!closed || (unsigned)next!=zst)
+				return false;
+			*bytes=total;
+			return true;
+		default:
+			return false;
+		}
+		pos=next;
+	}
+}
+static const void *prop(const void *t, int n, const char *k, int *len)
+{
+	return fdt_getprop(t,n,k,len);
+}
+static bool exact(const void *t, int n, const char *k, const char *s)
+{
+	int len;
+	const void *p=prop(t,n,k,&len);
+	return p && len==(int)strlen(s)+1 && !memcmp(p,s,len);
+}
+static bool flag(const void *t, int n, const char *k)
+{
+	int len;
+	return prop(t,n,k,&len) && len==0;
+}
+static bool has(const void *t, int n, const char *k)
+{
+	return prop(t,n,k,NULL)!=NULL;
+}
+static bool status_ok(const void *t, int n)
+{
+	return !has(t,n,"status") || exact(t,n,"status","ok") ||
+		exact(t,n,"status","okay");
+}
+static bool cells2(const void *t, int n)
+{
+	int a,b;
+	const void *p=prop(t,n,"#address-cells",&a), *q=prop(t,n,"#size-cells",&b);
+	return p && q && a==4 && b==4 && be32(p)==2 && be32(q)==2;
+}
+/* Relevant nodes have a small, unambiguous property set. */
+static bool unique_props(const void *t, int n, unsigned max)
+{
+	int a,b;
+	unsigned count=0;
+	fdt_for_each_property_offset(a,t,n) {
+		const char *key;
+		if (++count>max || !fdt_getprop_by_offset(t,a,&key,NULL))
+			return false;
+		fdt_for_each_property_offset(b,t,n) {
+			const char *other;
+			if (a==b)
+				break;
+			if (!fdt_getprop_by_offset(t,b,&other,NULL) || !strcmp(key,other))
+				return false;
+		}
+	}
+	return a==-FDT_ERR_NOTFOUND;
+}
+static bool key_in(const char *key, const char *const *list, unsigned n)
+{
+	for (unsigned i=0; i<n; i++)
+		if (!strcmp(key,list[i]))
+			return true;
+	return false;
+}
+static bool props_only(const void *t, int n, const char *const *list, unsigned count)
+{
+	int off;
+	fdt_for_each_property_offset(off,t,n) {
+		const char *key;
+		if (!fdt_getprop_by_offset(t,off,&key,NULL) || !key_in(key,list,count))
+			return false;
+	}
+	return off==-FDT_ERR_NOTFOUND;
+}
+#define KEYS(t,n,...) props_only(t,n,(const char *const[]){__VA_ARGS__}, \
+	sizeof((const char *const[]){__VA_ARGS__})/sizeof(char *))
+
+static bool identity(const void *t)
+{
+	int len;
+	const u8 *board=prop(t,0,"qcom,board-id",&len);
+	if (!unique_props(t,0,128) || !cells2(t,0) || !board || len!=8 ||
+	    be32(board)!=0x45 || be32(board+4)!=0xc000 ||
+	    fdt_node_check_compatible(t,0,"moto,oneli"))
+		return false;
+	const u8 *soc=prop(t,0,"qcom,msm-id",&len);
+	if (!soc || len<=0 || len%8)
+		return false;
+	for (int i=0; i<len; i+=8)
+		if (be32(soc+i)==530 && be32(soc+i+4)==0x10000)
+			return true;
+	return false;
+}
+static bool no_children(const void *t, int n)
+{
+	return fdt_first_subnode(t,n)==-FDT_ERR_NOTFOUND;
+}
+static bool no_unknown_memory(const void *t)
+{
+	int n=fdt_path_offset(t,"/ddr-regions");
+	if (n>=0 && (!no_children(t,n) ||
+	    !KEYS(t,n,"phandle","linux,phandle","name")))
+		return false;
+	n=fdt_path_offset(t,"/mem-offline");
+	if (n>=0 && status_ok(t,n))
+		return false;
+	return fdt_path_offset(t,"/firmware/efi")<0 &&
+		fdt_path_offset(t,"/chosen@0")<0;
+}
+static bool memory(const void *t, int chosen, struct work *w, u64 limit)
+{
+	int n;
+	fdt_for_each_subnode(n,t,0) {
+		int len, ul;
+		const char *name=fdt_get_name(t,n,NULL);
+		bool is_mem=exact(t,n,"device_type","memory");
+		if (!is_mem && strcmp(name,"memory") && strncmp(name,"memory@",7))
+			continue;
+		if (!status_ok(t,n))
+			continue;
+		if (!is_mem || !unique_props(t,n,16) || !no_children(t,n) ||
+		    !KEYS(t,n,"device_type","reg","linux,usable-memory","status","name",
+			  "phandle","linux,phandle"))
+			return false;
+		const u8 *r=prop(t,n,"reg",&len);
+		const u8 *u=prop(t,n,"linux,usable-memory",&ul);
+		unsigned first=w->np;
+		if (!r || len<=0 || len%16 || (u && (ul<=0 || ul%16)))
+			return false;
+		for (int i=0; i<len; i+=16) {
+			struct region x;
+			if (!pair(r+i,limit,&x) || !aligned(x) ||
+			    !insert(x,w->physical,&w->np,MAX_BANKS))
+				return false;
+		}
+		if (!u) {
+			u=r; ul=len;
+		}
+		for (int i=0; i<ul; i+=16) {
+			struct region x;
+			if (!pair(u+i,limit,&x) || !aligned(x) ||
+			    !in_list(x,w->physical+first,w->np-first) ||
+			    !insert(x,w->banks,&w->nb,MAX_BANKS))
+				return false;
+		}
+	}
+	if (!w->nb)
+		return false;
+	int len;
+	const u8 *p=prop(t,chosen,"linux,usable-memory-range",&len);
+	if (p) {
+		struct region x[2];
+		unsigned count=0;
+		/* Pinned OF caps first range and adds the second. Reject
+		 * any addition outside already validated usable RAM. */
+		if (len!=16 && len!=32)
+			return false;
+		for (int i=0; i<len; i+=16) {
+			struct region r;
+			if (!pair(p+i,limit,&r) || !aligned(r) || !in_bank(w,r) ||
+			    !insert(r,x,&count,2))
+				return false;
+		}
+		memcpy(w->banks,x,count*sizeof(*x));
+		w->nb=count;
+	}
+	for (unsigned i=1; i<w->nb; i++) {
+		struct region x=w->banks[i];
+		unsigned j=i;
+		while (j && w->banks[j-1].start>x.start) {
+			w->banks[j]=w->banks[j-1]; j--;
+		}
+		w->banks[j]=x;
+	}
+	return true;
+}
+static bool number(const void *t, int n, const char *key, u64 *value)
+{
+	int len;
+	const void *p=prop(t,n,key,&len);
+	if (!p || (len!=4 && len!=8))
+		return false;
+	*value=len==8?be64(p):be32(p);
+	return true;
+}
+static bool bootargs(const char *s, int len, bool *nokaslr)
+{
+	static const char *const forbidden[]={
+		"mem=", "memmap=", "initrd=", "cma=", "crashkernel=",
+		"elfcorehdr=", "acpi=", "efi=", "rodata=off", "arm64_sw.rodataoff="
+	};
+	if (!s || len<1 || len>CMD_BYTES || s[len-1] || memchr(s,0,len-1))
+		return false;
+	*nokaslr=false;
+	for (int i=0; i<len-1;) {
+		int start;
+		while (i<len-1 && (s[i]==' ' || s[i]=='\t')) i++;
+		start=i;
+		while (i<len-1 && s[i]!=' ' && s[i]!='\t') {
+			/* Reject quoting/escaping rather than misparse sensitive
+			 * memory overrides relative to the kernel parser. */
+			if ((unsigned char)s[i]<32 || s[i]=='"' || s[i]=='\'' || s[i]=='\\')
+				return false;
+			i++;
+		}
+		for (unsigned j=0; j<sizeof(forbidden)/sizeof(*forbidden); j++)
+			if (i-start>=(int)strlen(forbidden[j]) &&
+			    !memcmp(s+start,forbidden[j],strlen(forbidden[j])))
+				return false;
+		if (i-start==7 && !memcmp(s+start,"nokaslr",7))
+			*nokaslr=true;
+	}
+	return true;
+}
+static bool chosen_ok(const void *fw, int n, const void *t,
+		      struct region *initrd, const struct placement *p,
+		      bool *nokaslr)
+{
+	int len;
+	const char *args=prop(fw,n,"bootargs",&len);
+	if (n<0 || !unique_props(fw,n,64) || !no_children(fw,n) ||
+	    !KEYS(fw,n,"bootargs","stdout-path","linux,stdout-path",
+		  "linux,initrd-start","linux,initrd-end","linux,usable-memory-range",
+		  "kaslr-seed","rng-seed","phandle","linux,phandle","name") ||
+	    !bootargs(args,len,nokaslr))
+		return false;
+	/* Source Cape UART and pinned native serial0 describe the same
+	 * UART MMIO. Do not copy downstream console paths/phandles. */
+	const char *console=prop(fw,n,"stdout-path",&len);
+	if (has(fw,n,"linux,stdout-path"))
+		return false;
+	if (console) {
+		if (!exact(fw,n,"stdout-path","/soc/qcom,qup_uart@99c000:115200n8") &&
+		    !(exact(fw,n,"stdout-path","serial0:115200n8") &&
+		      exact(fw,fdt_path_offset(fw,"/aliases"),"serial0",
+			    "/soc/qcom,qup_uart@99c000")))
+			return false;
+	}
+	if (!exact(t,fdt_path_offset(t,CH),"stdout-path","serial0:115200n8") ||
+	    !exact(t,fdt_path_offset(t,"/aliases"),"serial0",
+		   "/soc@0/geniqup@9c0000/serial@99c000"))
+		return false;
+	const void *seed=prop(fw,n,"kaslr-seed",&len);
+	if (seed && len!=8)
+		return false;
+	seed=prop(fw,n,"rng-seed",&len);
+	if (seed && (len<=0 || len>256))
+		return false;
+	u64 a,b;
+	if (!number(fw,n,"linux,initrd-start",&a) ||
+	    !number(fw,n,"linux,initrd-end",&b) || b<=a ||
+	    !region(a,b-a,p->limit,initrd))
+		return false;
+	/* ARM64 boot protocol: both fit a 1 GiB aligned, <=32 GiB window. */
+	u64 low=a<p->image.start?a:p->image.start;
+	u64 high=b>p->image.end?b:p->image.end;
+	return high-(low&~((1ULL<<30)-1)) <= (32ULL<<30);
+}
+static bool copy_prop(void *s,int dst,const void *fw,int n,const char *key)
+{
+	int len;
+	const void *v=prop(fw,n,key,&len);
+	return v && !fdt_setprop(s,dst,key,v,len);
+}
+static bool add_span(void *s,struct region r,bool nomap)
+{
+	char name[26]="firmware@";
+	static const char digits[]="0123456789abcdef";
+	unsigned i=9;
+	bool started=false;
+	for (int shift=60;shift>=0;shift-=4) {
+		unsigned d=(r.start>>shift)&15;
+		if (d || started || !shift) {
+			name[i++]=digits[d]; started=true;
+		}
+	}
+	name[i]=0;
+	int n=fdt_add_subnode(s,fdt_path_offset(s,RM),name);
+	fdt64_t reg[]={cpu_to_fdt64(r.start),cpu_to_fdt64(r.end-r.start)};
+	return n>=0 && !fdt_setprop(s,n,"reg",reg,sizeof(reg)) &&
+		(!nomap || !fdt_setprop(s,n,"no-map",NULL,0));
+}
+/* Exact source-level identities from Cape reserved-memory and oneli base.
+ * Only these names can share existing native spans. XBL is a reviewed split. */
+static bool known_native(const char *name,struct region r)
+{
+	static const struct { char name[40]; u64 start,size; } known[]={
+		{"hyp_region@80000000",0x80000000,0x600000},
+		{"xbl_dtlog_region@80600000",0x80600000,0x40000},
+		{"xbl_ramdump_region@80640000",0x80640000,0x1c0000},
+		{"aop_image_region@80800000",0x80800000,0x60000},
+		{"aop_cmd_db_region@80860000",0x80860000,0x20000},
+		{"aop_config_region@80880000",0x80880000,0x20000},
+		{"tme_crash_dump_region@808a0000",0x808a0000,0x40000},
+		{"tme_log_region@808e0000",0x808e0000,0x4000},
+		{"uefi_log_region@808e4000",0x808e4000,0x10000},
+		{"smem_region@80900000",0x80900000,0x200000},
+		{"cpucp_fw_region@80b00000",0x80b00000,0x100000},
+		{"cdsp_secure_heap_region@80c00000",0x80c00000,0x4600000},
+		{"adsp_region@85700000",0x85700000,0x2800000},
+		{"slpi_region@88000000",0x88000000,0x1900000},
+		{"cdsp_region@89900000",0x89900000,0x2000000},
+		{"ipa_fw_region@8b900000",0x8b900000,0x10000},
+		{"ipa_gsi_region@8b910000",0x8b910000,0xa000},
+		{"gpu_microcode_region@8b91a000",0x8b91a000,0x2000},
+		{"spss_region_region@8ba00000",0x8ba00000,0x180000},
+		{"spu_tz_shared_mem@8bb80000",0x8bb80000,0x60000},
+		{"spu_modem_shared_mem@8bbe0000",0x8bbe0000,0x20000},
+		{"mpss_region@8bc00000",0x8bc00000,0x13200000},
+		{"cvp_region@9ee00000",0x9ee00000,0x700000},
+		{"camera_region@9f500000",0x9f500000,0x800000},
+		{"video_region@9fd00000",0x9fd00000,0x700000},
+		{"xbl_sc_region@a6e00000",0xa6e00000,0x40000},
+		{"global_sync_region@a6f00000",0xa6f00000,0x100000},
+		{"cpusys_vm_region@e0600000",0xe0600000,0x400000},
+		{"hyp_reserved_region@e0a00000",0xe0a00000,0x100000},
+		{"tz_stat_region@e8800000",0xe8800000,0x100000},
+		{"tags_region@e8900000",0xe8900000,0x1200000},
+		{"qtee_region@e9b00000",0xe9b00000,0x500000},
+	};
+	for (unsigned i=0;i<sizeof(known)/sizeof(*known);i++)
+		if (!strcmp(name,known[i].name) && r.start==known[i].start &&
+		    r.end-r.start==known[i].size)
+			return true;
+	return false;
+}
+static bool covered(const struct work *w,struct region r,unsigned flags,bool exact_only)
+{
+	u64 cur=r.start;
+	for (;;) {
+		bool found=false;
+		for (unsigned i=0;i<w->nf;i++) {
+			struct fixed f=w->fixed[i];
+			if ((f.flags&flags)!=flags || f.r.start>cur || cur>=f.r.end)
+				continue;
+			if (exact_only && !equal(f.r,r))
+				continue;
+			cur=f.r.end; found=true; break;
+		}
+		if (!found) return false;
+		if (cur>=r.end) return true;
+	}
+}
+static bool intersects(const struct work *w,struct region r)
+{
+	for (unsigned i=0;i<w->nf;i++)
+		if (overlap(r,w->fixed[i].r)) return true;
+	return false;
+}
+static bool placeholder(const char *name)
+{
+	static const char *const names[]={
+		"qheebsp_reserved_region@e0000000","trust_ui_vm_region@e0b00000",
+		"trust_ui_vm_qrtr@e55f3000","trust_ui_vm_vblk0_ring@e55fc000",
+		"trust_ui_vm_swiotlb@e5600000","trusted_apps_region@ea000000",
+		"trusted_apps_ext_region@ed900000"
+	};
+	return key_in(name,names,sizeof(names)/sizeof(*names));
+}
+static enum oneli_fdt_status reservations(const void *t,const void *fw,void *s,
+					  struct work *w,const struct placement *p,
+					  struct region initrd)
+{
+	int n, len, rm=fdt_path_offset(t,RM), fm=fdt_path_offset(fw,RM);
+	struct region source=p->source;
+	if (rm<0 || fm<0 || !cells2(t,rm) || !cells2(fw,fm) ||
+	    !flag(t,rm,"ranges") || !flag(fw,fm,"ranges") ||
+	    !unique_props(fw,fm,16) ||
+	    !KEYS(fw,fm,"#address-cells","#size-cells","ranges","name","phandle","linux,phandle") ||
+	    fdt_num_mem_rsv(t)!=0)
+		return ONELI_RESERVATION;
+	fdt_for_each_subnode(n,t,rm) {
+		struct region r;
+		const u8 *v=prop(t,n,"reg",&len);
+		if (!status_ok(t,n) || !v || len!=16 || !pair(v,p->limit,&r) ||
+		    !aligned(r) || !occupy(w,r,NATIVE|(flag(t,n,"no-map")?NOMAP:0)))
+			return ONELI_TEMPLATE;
+	}
+	struct region ir;
+	if (!rounded(initrd,p->limit,&ir) || !in_bank(w,ir) ||
+	    !in_bank(w,p->image) || !aligned(p->image) ||
+	    !in_bank(w,source) || !aligned(source) ||
+	    !occupy(w,p->image,PROTECTED) || !occupy(w,ir,PROTECTED) ||
+	    !occupy(w,source,PROTECTED))
+		return ONELI_PLACEMENT;
+	fdt_for_each_subnode(n,fw,fm) {
+		if (!status_ok(fw,n))
+			continue;
+		const char *name=fdt_get_name(fw,n,NULL);
+		bool nomap=flag(fw,n,"no-map");
+		if (!name || !unique_props(fw,n,48) || !no_children(fw,n) ||
+		    (has(fw,n,"no-map") && !nomap))
+			return ONELI_RESERVATION;
+		const u8 *v=prop(fw,n,"reg",&len);
+		if (!v) {
+			if (!has(fw,n,"size")) {
+				if (!placeholder(name) || !nomap ||
+				    !KEYS(fw,n,"no-map","status","name","phandle","linux,phandle"))
+					return ONELI_UNSUPPORTED;
+				continue;
+			}
+			/* Only standard reusable CMA pools, without downstream
+			 * references/unknown allocation semantics. */
+			if (nomap || !flag(fw,n,"reusable") ||
+			    !exact(fw,n,"compatible","shared-dma-pool") ||
+			    !KEYS(fw,n,"compatible","size","alignment","alloc-ranges","reusable",
+				  "linux,cma-default","status","name","phandle","linux,phandle") ||
+			    w->nd>=MAX_POOLS ||
+			    (has(fw,n,"linux,cma-default") &&
+			     (!flag(fw,n,"linux,cma-default") || ++w->default_cma>1)))
+				return ONELI_UNSUPPORTED;
+			w->pools[w->nd++]=n;
+			continue;
+		}
+		struct region r;
+		if (len!=16 || !pair(v,p->limit,&r) || !aligned(r) ||
+		    !insert(r,w->stock,&w->ns,MAX_STOCK))
+			return ONELI_RESERVATION;
+		/* Known PVT splash/ramoops ranges are exclusions only. A
+		 * driver is not activated from a stock reservation. */
+		bool ramoops=exact(fw,n,"compatible","ramoops");
+		bool splash=exact(fw,n,"compatible","qcom,cont-splash");
+		if (ramoops) {
+			if (r.start!=0xae000000 || r.end-r.start!=0x60000 ||
+			    !KEYS(fw,n,"reg","compatible","no-map","status","name","phandle",
+				  "linux,phandle","record-size","console-size","pmsg-size",
+				  "ftrace-size","mem-type","ecc-size"))
+				return ONELI_UNSUPPORTED;
+		} else if (!KEYS(fw,n,"reg","no-map","compatible","status","name",
+				 "phandle","linux,phandle"))
+			return ONELI_UNSUPPORTED;
+		if (intersects(w,r)) {
+			bool split=r.start==0x80640000 && r.end==0x80800000;
+			if (!nomap || !known_native(name,r) ||
+			    !covered(w,r,NATIVE|NOMAP,!split) ||
+			    (has(fw,n,"compatible") &&
+			     !(r.start==0x80860000 && exact(fw,n,"compatible","qcom,cmd-db")) &&
+			     !(r.start==0x80900000 && exact(fw,n,"compatible","qcom,smem"))))
+				return ONELI_RESERVATION;
+		} else {
+			if (has(fw,n,"compatible") && !ramoops &&
+			    !(splash && r.start==0xb8000000 && r.end-r.start==0x2b00000))
+				return ONELI_UNSUPPORTED;
+			if (!occupy(w,r,nomap?NOMAP:0) || !add_span(s,r,nomap))
+				return ONELI_RESERVATION;
+		}
+	}
+	/* Keep retired source backing owned until reboot; no consumer can
+	 * allocate over it. The selected output is inside reserved Image. */
+	if (!add_span(s,source,false))
+		return ONELI_SPACE;
+	int nr=fdt_num_mem_rsv(fw);
+	if (nr<0 || nr>MAX_HEADER)
+		return ONELI_RESERVATION;
+	for (int i=0;i<nr;i++) {
+		u64 a,z;
+		struct region r, page;
+		if (fdt_get_mem_rsv(fw,i,&a,&z) || !region(a,z,p->limit,&r) ||
+		    !rounded(r,p->limit,&page))
+			return ONELI_RESERVATION;
+		/* Linux scans dynamic reserved-memory before header memreserve.
+		 * Mirror uncovered ranges before that scan; existing full
+		 * coverage (including source, Image and initrd) is enough. */
+		if (intersects(w,page)) {
+			if (!covered(w,page,0,false))
+				return ONELI_RESERVATION;
+		} else if (!occupy(w,page,0) || !add_span(s,page,false))
+			return ONELI_RESERVATION;
+		if (fdt_add_mem_rsv(s,a,z))
+			return ONELI_SPACE;
+	}
+	/* The entry protocol forbids DTB in a 2 MiB block with special
+	 * mapping attributes. No claim about unreported physical holes. */
+	struct region block={source.start&~(BLOCK-1),(source.end+BLOCK-1)&~(BLOCK-1)};
+	for (unsigned i=0;i<w->nf;i++)
+		if ((w->fixed[i].flags&NOMAP) && overlap(block,w->fixed[i].r))
+			return ONELI_PLACEMENT;
+	return ONELI_SELECTED;
+}
+static bool fit(const struct work *w,struct region window,u64 size,u64 align,
+		struct region *out)
+{
+	/* Finite top-down interval search, no physical allocation. */
+	for (unsigned b=0;b<w->nb;b++) {
+		struct region bank=w->banks[b];
+		u64 low=window.start>bank.start?window.start:bank.start;
+		u64 hi=window.end<bank.end?window.end:bank.end;
+		for (unsigned step=0; step<=w->nf && hi>low && hi-low>=size; step++) {
+			u64 a=(hi-size)&~(align-1);
+			if (a<low) break;
+			struct region r={a,a+size};
+			bool conflict=false;
+			for (unsigned i=0;i<w->nf;i++)
+				if (overlap(r,w->fixed[i].r)) {
+					hi=w->fixed[i].r.start; conflict=true; break;
+				}
+			if (!conflict) { *out=r; return true; }
+		}
+	}
+	return false;
+}
+static enum oneli_fdt_status dynamic(const void *fw,void *s,struct work *w,
+				     const struct placement *p)
+{
+	/* fdt_add_subnode prepends. Insert pools in reverse, retaining
+	 * source order. The preflight below checks a feasible disjoint
+	 * assignment; normal OF/memblock performs the actual allocation. */
+	for (unsigned j=0;j<w->nd;j++) {
+		int n=w->pools[j], len;
+		const u8 *v=prop(fw,n,"size",&len);
+		if (!v || len!=8) return ONELI_DYNAMIC;
+		u64 size=be64(v), align=p->cma_align;
+		v=prop(fw,n,"alignment",&len);
+		if (v) {
+			if (len!=8 || !be64(v) || (be64(v)&(be64(v)-1)))
+				return ONELI_DYNAMIC;
+			if (be64(v)>align) align=be64(v);
+		}
+		if (!align || (align&(align-1)) || !size || size%p->cma_align)
+			return ONELI_DYNAMIC;
+		v=prop(fw,n,"alloc-ranges",&len);
+		struct region r;
+		bool found=false;
+		if (!v) {
+			found=fit(w,(struct region){0,p->limit},size,align,&r);
+		} else {
+			if (len<=0 || len%16 || len>16*MAX_BANKS)
+				return ONELI_DYNAMIC;
+			for (int i=0;i<len;i+=16) {
+				struct region window;
+				/* Cape's high-bank window is intentionally much
+				 * larger than physical RAM. Clip in fit(). */
+				if (!pair(v+i,~0ULL,&window))
+					return ONELI_DYNAMIC;
+				if (!found && fit(w,window,size,align,&r))
+					found=true;
+			}
+		}
+		if (!found || !occupy(w,r,0)) return ONELI_DYNAMIC;
+	}
+	for (unsigned j=w->nd;j>0;j--) {
+		int n=w->pools[j-1];
+		int dst=fdt_add_subnode(s,fdt_path_offset(s,RM),fdt_get_name(fw,n,NULL));
+		static const char *const keys[]={"compatible","size","alignment",
+			"alloc-ranges","reusable","linux,cma-default"};
+		if (dst<0) return ONELI_SPACE;
+		for (unsigned k=0;k<sizeof(keys)/sizeof(*keys);k++)
+			if (has(fw,n,keys[k]) && !copy_prop(s,dst,fw,n,keys[k]))
+				return ONELI_SPACE;
+	}
+	return ONELI_SELECTED;
+}
+static enum oneli_fdt_status stage(const void *t,const void *fw,void *s,size_t cap,
+				    struct work *w,const struct placement *p)
+{
+	int n=fdt_path_offset(fw,CH), dst;
+	struct region ir;
+	bool nokaslr;
+	if (!identity(fw)) return ONELI_IDENTITY;
+	if (!no_unknown_memory(fw)) return ONELI_UNSUPPORTED;
+	if (!chosen_ok(fw,n,t,&ir,p,&nokaslr)) return ONELI_CHOSEN;
+	if (!memory(fw,n,w,p->limit)) return ONELI_MEMORY;
+	if (fdt_open_into(t,s,cap)) return ONELI_SPACE;
+	enum oneli_fdt_status status=reservations(t,fw,s,w,p,ir);
+	if (status!=ONELI_SELECTED) return status;
+	status=dynamic(fw,s,w,p);
+	if (status!=ONELI_SELECTED) return status;
+	for (unsigned i=0;i<w->nb;i++) {
+		w->cells[2*i]=cpu_to_fdt64(w->banks[i].start);
+		w->cells[2*i+1]=cpu_to_fdt64(w->banks[i].end-w->banks[i].start);
+	}
+	dst=fdt_path_offset(s,MEM);
+	if (dst<0 || fdt_setprop(s,dst,"reg",w->cells,w->nb*16))
+		return ONELI_SPACE;
+	/* Use the conventional memory name; unit address in linked
+	 * placeholder is not a recovered firmware bank address. */
+	if (fdt_set_name(s,dst,"memory"))
+		return ONELI_SPACE;
+	dst=fdt_path_offset(s,CH);
+	if (dst<0 || !copy_prop(s,dst,fw,n,"bootargs") ||
+	    fdt_setprop_u64(s,dst,"linux,initrd-start",ir.start) ||
+	    fdt_setprop_u64(s,dst,"linux,initrd-end",ir.end))
+		return ONELI_SPACE;
+	static const char *const keys[]={"linux,usable-memory-range","kaslr-seed","rng-seed"};
+	for (unsigned i=0;i<sizeof(keys)/sizeof(*keys);i++) {
+		/* Explicit nokaslr means discard, not duplicate or use seed. */
+		if (i==1 && nokaslr) continue;
+		if (has(fw,n,keys[i]) && !copy_prop(s,dst,fw,n,keys[i]))
+			return ONELI_SPACE;
+	}
+	return ONELI_SELECTED;
+}
+/* Validate and stage without modifying source or output until all checks pass.
+ * Original seed write ownership is granted by direct ARM64 boot contract
+ * (same writable RAM the standard consumers modify); actual Motorola
+ * ownership/backing remains an integration gate, not a result of this code.
+ */
+static struct result adapt(struct input t,struct input fw,struct buffer out,
+			   struct buffer tmp,const struct placement *p)
+{
+	struct input spans[]={t,fw,{out.p,out.n},{tmp.p,tmp.n}};
+	struct result r={ONELI_BOUNDS,0,false};
+	size_t bytes, tn;
+	if (!p || !p->limit || !p->cma_align || sizeof(struct work)>META ||
+	    tmp.n<=META || out.n<sizeof(struct fdt_header))
+		return r;
+	for (unsigned i=0;i<4;i++) {
+		if (!bounded(spans[i])) return r;
+		unsigned long a=(unsigned long)spans[i].p;
+		for (unsigned j=0;j<i;j++) {
+			unsigned long b=(unsigned long)spans[j].p;
+			if (a<b+spans[j].n && b<a+spans[i].n) return r;
+		}
+	}
+	r.status=ONELI_MALFORMED;
+	if (!valid_tree(fw,&bytes)) return r;
+	r.valid=true;
+	r.status=ONELI_TEMPLATE;
+	if (!valid_tree(t,&tn) || tn!=t.n || bytes!=fw.n) return r;
+	struct work *w=tmp.p;
+	void *s=(u8 *)tmp.p+META;
+	memset(w,0,META);
+	r.status=stage(t.p,fw.p,s,tmp.n-META,w,p);
+	if (r.status==ONELI_SELECTED) {
+		size_t n;
+		if (fdt_pack(s) || !valid_tree((struct input){s,tmp.n-META},&n) ||
+		    n>out.n)
+			r.status=ONELI_SPACE;
+		else {
+			memcpy(out.p,s,n);
+			r.bytes=n;
+		}
+	}
+	volatile u8 *wipe=tmp.p;
+	for (size_t i=0;i<tmp.n;i++) wipe[i]=0;
+	return r;
+}
+static void retire_seeds(void *fw)
+{
+	int n=fdt_path_offset(fw,CH);
+	static const char *const keys[]={"kaslr-seed","rng-seed"};
+	for (unsigned i=0;i<sizeof(keys)/sizeof(*keys);i++) {
+		int len;
+		volatile u8 *v=fdt_getprop_w(fw,n,keys[i],&len);
+		if (v)
+			for (int j=0;j<len;j++) v[j]=0;
+	}
 }

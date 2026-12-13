@@ -35,5 +35,7 @@ void map_range(phys_addr_t *pte, u64 start, u64 end, phys_addr_t pa,
 
 asmlinkage phys_addr_t early_map_kernel(u64 boot_status, phys_addr_t fdt);
 phys_addr_t oneli_fdt_test_select(phys_addr_t fdt, phys_addr_t mapped_end);
+bool oneli_fdt_test_can_map(phys_addr_t fdt);
+bool oneli_fdt_test_input_valid(void);
 
 asmlinkage phys_addr_t create_init_idmap(pgd_t *pgd, ptval_t clrmask);

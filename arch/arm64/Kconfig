@@ -1528,12 +1528,14 @@ config ARM64_64K_PAGES
 endchoice
 
 config ARM64_ONELI_FDT_TEST
-	bool "Synthetic Oneli early device tree experiment"
+	bool "Oneli native firmware FDT adapter (experimental, opt-in)"
 	depends on ARCH_QCOM && ARM64_4K_PAGES && OF_EARLY_FLATTREE
+	depends on RANDOMIZE_BASE && SYSFS && DMA_CMA
 	help
-	  Link the Oneli diagnostic tree and try a bounded substitution in
-	  the ARM64 position-independent startup code for the synthetic
-	  Round 36 host experiment. Keep this disabled for device use.
+	  Reconcile bounded Motorola Oneli firmware runtime data into the
+	  linked native board tree before ARM64 PI consumers. Reject
+	  unsupported inputs without publishing a partial tree. Exposes
+	  a nonsecret status under /sys/firmware. Default off.
 
 
 choice

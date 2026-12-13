@@ -247,8 +247,11 @@ asmlinkage phys_addr_t __init early_map_kernel(u64 boot_status, phys_addr_t fdt)
 	int root_level = 4 - CONFIG_PGTABLE_LEVELS;
 	int va_bits = VA_BITS;
 	int chosen;
-	phys_addr_t mapped_end;
-	void *fdt_mapped = map_fdt(fdt, &mapped_end);
+	phys_addr_t mapped_end = fdt;
+	void *fdt_mapped = (void *)fdt;
+
+	if (!IS_ENABLED(CONFIG_ARM64_ONELI_FDT_TEST) || oneli_fdt_test_can_map(fdt))
+		fdt_mapped = map_fdt(fdt, &mapped_end);
 
 	/* Clear BSS and the initial page tables */
 	memset(__bss_start, 0, (char *)init_pg_end - (char *)__bss_start);
@@ -259,7 +262,9 @@ asmlinkage phys_addr_t __init early_map_kernel(u64 boot_status, phys_addr_t fdt)
 	}
 
 	/* Parse the command line for CPU feature overrides */
-	chosen = fdt_path_offset(fdt_mapped, chosen_str);
+	chosen = IS_ENABLED(CONFIG_ARM64_ONELI_FDT_TEST) &&
+		 !oneli_fdt_test_input_valid() ? -FDT_ERR_BADSTRUCTURE :
+		 fdt_path_offset(fdt_mapped, chosen_str);
 	init_feature_override(boot_status, fdt_mapped, chosen);
 
 	if (IS_ENABLED(CONFIG_ARM64_64K_PAGES) && !cpu_has_lva()) {

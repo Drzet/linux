@@ -27,6 +27,9 @@
 #include <linux/proc_fs.h>
 #include <linux/memblock.h>
 #include <linux/of_fdt.h>
+#include <linux/kobject.h>
+#include <linux/sysfs.h>
+#include "pi/oneli-fdt-status.h"
 #include <linux/efi.h>
 #include <linux/psci.h>
 #include <linux/sched/task.h>
@@ -166,6 +169,28 @@ static void __init smp_build_mpidr_hash(void)
 	if (mpidr_hash_size() > 4 * num_possible_cpus())
 		pr_warn("Large number of MPIDR hash buckets detected\n");
 }
+
+#ifdef CONFIG_ARM64_ONELI_FDT_TEST
+extern u8 __pi_oneli_fdt_output_end[];
+static const struct oneli_fdt_report *oneli_report(void)
+{
+	return (void *)(__pi_oneli_fdt_output_end-sizeof(struct oneli_fdt_report));
+}
+static ssize_t oneli_fdt_status_show(struct kobject *kobj,
+				    struct kobj_attribute *attr, char *buf)
+{
+	const struct oneli_fdt_report *r=oneli_report();
+	return sysfs_emit(buf, "v1 %llu %llu\n", r->status, r->valid);
+}
+static struct kobj_attribute oneli_fdt_attr=__ATTR_RO(oneli_fdt_status);
+static int __init oneli_fdt_status_init(void)
+{
+	const struct oneli_fdt_report *r=oneli_report();
+	pr_info("oneli-fdt: v1 %llu %llu\n",r->status,r->valid);
+	return sysfs_create_file(firmware_kobj,&oneli_fdt_attr.attr);
+}
+late_initcall(oneli_fdt_status_init);
+#endif
 
 static void __init setup_machine_fdt(phys_addr_t dt_phys)
 {
