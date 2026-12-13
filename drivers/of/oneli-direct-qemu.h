@@ -9,43 +9,37 @@ static u64 dq_header_base[2] __initdata, dq_header_size[2] __initdata;
 static unsigned dq_dynamic_count __initdata;
 static u64 dq_alloc_base[DQ_POOLS] __initdata;
 
-static u64 dq_u64(const void *p)
-{
-	fdt64_t x;
-	memcpy(&x,p,8);
-	return fdt64_to_cpu(x);
-}
-static bool dq_overlap(u64 a,u64 z,u64 b,u64 w)
+static bool __init dq_overlap(u64 a,u64 z,u64 b,u64 w)
 {
 	return a < b+w && b < a+z;
 }
-static bool dq_prop(const void *fdt,int n,const char *k,const void *v,int size)
+static bool __init dq_prop(const void *fdt,int n,const char *k,const void *v,int size)
 {
 	int len;
 	const void *p=fdt_getprop(fdt,n,k,&len);
 	return p && len==size && (!size || !memcmp(p,v,size));
 }
-static bool dq_flag(const void *fdt,int n,const char *k,bool expected)
+static bool __init dq_flag(const void *fdt,int n,const char *k,bool expected)
 {
 	int len;
 	const void *p=fdt_getprop(fdt,n,k,&len);
 	return expected ? p && len==0 : !p && len==-FDT_ERR_NOTFOUND;
 }
-static bool dq_num(const void *fdt,int n,const char *k,u64 v)
+static bool __init dq_num(const void *fdt,int n,const char *k,u64 v)
 {
 	fdt64_t c=cpu_to_fdt64(v);
 	return dq_prop(fdt,n,k,&c,sizeof(c));
 }
-static bool dq_pair(const void *fdt,int n,const char *k,u64 a,u64 z)
+static bool __init dq_pair(const void *fdt,int n,const char *k,u64 a,u64 z)
 {
 	fdt64_t c[2]={cpu_to_fdt64(a),cpu_to_fdt64(z)};
 	return dq_prop(fdt,n,k,c,sizeof(c));
 }
-static bool dq_string(const void *fdt,int n,const char *k,const char *s)
+static bool __init dq_string(const void *fdt,int n,const char *k,const char *s)
 {
 	return dq_prop(fdt,n,k,s,strlen(s)+1);
 }
-static bool dq_bank(u64 a,u64 z)
+static bool __init dq_bank(u64 a,u64 z)
 {
 	return z && a+z>a &&
 		((a>=0x40000000ULL && a+z<=0xef000000ULL) ||
@@ -53,7 +47,7 @@ static bool dq_bank(u64 a,u64 z)
 		 (a>=0x110000000ULL && a+z<=0x113800000ULL));
 }
 /* Full interval coverage, not memblock_is_region_reserved's intersection. */
-static bool dq_covered(struct memblock_type *t,u64 a,u64 z,int nomap)
+static bool __init dq_covered(struct memblock_type *t,u64 a,u64 z,int nomap)
 {
 	u64 cur=a,end=a+z;
 	for (unsigned long i=0;i<t->cnt && cur<end;i++) {

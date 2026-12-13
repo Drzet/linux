@@ -10,19 +10,19 @@
 #define MAX_PROPS 65536
 #define MAX_DEPTH 64
 struct input { const void *p; size_t n; };
-static u64 be64(const void *p)
+static u64 __init be64(const void *p)
 {
 	fdt64_t x;
 	memcpy(&x,p,sizeof(x));
 	return fdt64_to_cpu(x);
 }
-static bool bounded(struct input a)
+static bool __init bounded(struct input a)
 {
 	return a.p && !((unsigned long)a.p % 8) &&
 		a.n >= sizeof(struct fdt_header) && a.n <= MAX_DT &&
 		(unsigned long)a.p <= ULONG_MAX-a.n;
 }
-static bool valid_tree(struct input a, size_t *bytes)
+static bool __init valid_tree(struct input a, size_t *bytes)
 {
 	const void *t = a.p;
 	unsigned total, rs, st, ss, zst, zss, nr=0;
@@ -96,13 +96,13 @@ static bool valid_tree(struct input a, size_t *bytes)
 	}
 }
 
-static bool dq_exact(const void *fdt,int n,const char *k,const char *expected)
+static bool __init dq_exact(const void *fdt,int n,const char *k,const char *expected)
 {
 	int len;
 	const void *p=fdt_getprop(fdt,n,k,&len);
 	return p && len==strlen(expected)+1 && !memcmp(p,expected,len);
 }
-static bool dq_pi_ok(const void *fdt, phys_addr_t mapped_end)
+static bool __init dq_pi_ok(const void *fdt, phys_addr_t mapped_end)
 {
 	size_t bytes;
 	int chosen,len;

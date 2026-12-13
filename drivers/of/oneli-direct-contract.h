@@ -6,7 +6,7 @@
 #define DQ_POOLS 14
 struct dq_fixed_spec { const char *name; u64 base,size; bool nomap; };
 struct dq_pool_spec { const char *name; u64 size,align,start,end; bool def; };
-static const struct dq_fixed_spec dq_fixed_specs[DQ_FIXED] = {
+static const struct dq_fixed_spec dq_fixed_specs[DQ_FIXED] __initconst = {
 	{"hyp_mem@80000000", 0x80000000ULL, 0x600000ULL, 1},
 	{"xbl_dt_log_mem@80600000", 0x80600000ULL, 0x40000ULL, 1},
 	{"xbl_ramdump_mem@80640000", 0x80640000ULL, 0x180000ULL, 1},
@@ -50,7 +50,7 @@ static const struct dq_fixed_spec dq_fixed_specs[DQ_FIXED] = {
 	{"mmi_annotate_mem_region@adfff000", 0xadfff000ULL, 0x1000ULL, 1},
 	{"ramoops_mem@ae000000", 0xae000000ULL, 0x60000ULL, 1},
 };
-static const struct dq_pool_spec dq_pool_specs[DQ_POOLS] = {
+static const struct dq_pool_spec dq_pool_specs[DQ_POOLS] __initconst = {
 	{"sp_region", 16777216ULL, 4194304ULL, 0x0ULL, 0xffffffffULL, 0},
 	{"linux,cma", 33554432ULL, 4194304ULL, 0x0ULL, 0xffffffffULL, 1},
 	{"va_md_mem_region", 16777216ULL, 0ULL, 0x100000000ULL, 0xffffffffffffffffULL, 0},
