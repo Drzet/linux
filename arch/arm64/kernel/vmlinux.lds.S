@@ -275,6 +275,18 @@ SECTIONS
 	. += INIT_IDMAP_DIR_SIZE;
 	__pi_init_idmap_pg_end = .;
 
+#ifdef CONFIG_ARM64_ONELI_FDT_TEST
+	.init.oneli_fdt : ALIGN(8) {
+		__pi_oneli_fdt_template = .;
+		KEEP(*(.init.oneli_fdt))
+		__pi_oneli_fdt_template_end = .;
+	}
+	.init.oneli_fdt_scratch (NOLOAD) : ALIGN(PAGE_SIZE) {
+		__pi_oneli_fdt_scratch = .;
+		. += 112 * 1024;
+		__pi_oneli_fdt_scratch_end = .;
+	}
+#endif
 	.init.data : {
 		INIT_DATA
 		INIT_SETUP(16)
@@ -316,6 +328,22 @@ SECTIONS
 	_data = .;
 	_sdata = .;
 	RW_DATA(L1_CACHE_BYTES, PAGE_SIZE, THREAD_ALIGN)
+
+#ifdef CONFIG_ARM64_ONELI_FDT_TEST
+	.data.oneli_fdt : ALIGN(PAGE_SIZE) {
+		__pi_oneli_fdt_output = .;
+		BYTE(0)
+		. = __pi_oneli_fdt_output + 112 * 1024;
+		__pi_oneli_fdt_output_end = .;
+	}
+	ASSERT(__pi_oneli_fdt_template_end > __pi_oneli_fdt_template &&
+	       __pi_oneli_fdt_template_end - __pi_oneli_fdt_template <= 112 * 1024,
+	       "Oneli FDT template is missing or oversized")
+	ASSERT(__pi_oneli_fdt_template_end <= __pi_oneli_fdt_scratch &&
+	       __pi_oneli_fdt_scratch_end <= __init_end &&
+	       __pi_oneli_fdt_output >= __init_end,
+	       "Oneli FDT storage lifetime or placement error")
+#endif
 
 	HYPERVISOR_DATA_SECTION
 

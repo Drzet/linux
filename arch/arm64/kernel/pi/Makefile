@@ -41,4 +41,10 @@ obj-y					:= idreg-override.pi.o \
 obj-$(CONFIG_RELOCATABLE)		+= relocate.pi.o
 obj-$(CONFIG_RANDOMIZE_BASE)		+= kaslr_early.pi.o
 obj-$(CONFIG_UNWIND_PATCH_PAC_INTO_SCS)	+= patch-scs.pi.o
+obj-$(CONFIG_ARM64_ONELI_FDT_TEST) += oneli-fdt-test.pi.o oneli-fdt-template.o \
+				    lib-fdt_rw.pi.o lib-fdt_addresses.pi.o lib-fdt_wip.pi.o
+
+$(obj)/oneli-fdt-test.pi.o: OBJCOPYFLAGS += --prefix-alloc-sections=.init
+$(obj)/oneli-fdt-template.o: arch/arm64/boot/dts/qcom/sm8475-motorola-oneli.dtb
+
 targets					:= $(patsubst %.pi.o,%.o,$(obj-y))

@@ -195,6 +195,10 @@ install: KBUILD_IMAGE := $(DEFAULT_KBUILD_IMAGE)
 install zinstall:
 	$(call cmd,install)
 
+ifeq ($(CONFIG_ARM64_ONELI_FDT_TEST),y)
+archprepare: qcom/sm8475-motorola-oneli.dtb
+endif
+
 archprepare:
 	$(Q)$(MAKE) $(build)=arch/arm64/tools kapi
 

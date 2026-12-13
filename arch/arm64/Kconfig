@@ -1527,6 +1527,15 @@ config ARM64_64K_PAGES
 
 endchoice
 
+config ARM64_ONELI_FDT_TEST
+	bool "Synthetic Oneli early device tree experiment"
+	depends on ARCH_QCOM && ARM64_4K_PAGES && OF_EARLY_FLATTREE
+	help
+	  Link the Oneli diagnostic tree and try a bounded substitution in
+	  the ARM64 position-independent startup code for the synthetic
+	  Round 36 host experiment. Keep this disabled for device use.
+
+
 choice
 	prompt "Virtual address space size"
 	default ARM64_VA_BITS_52

@@ -197,7 +197,7 @@ static void __init remap_idmap_for_lpa2(void)
 	memset(init_pg_dir, 0, (char *)init_pg_end - (char *)init_pg_dir);
 }
 
-static void *__init map_fdt(phys_addr_t fdt)
+static void *__init map_fdt(phys_addr_t fdt, phys_addr_t *mapped_end)
 {
 	static u8 ptes[INIT_IDMAP_FDT_SIZE] __initdata __aligned(PAGE_SIZE);
 	phys_addr_t efdt = fdt + MAX_FDT_SIZE;
@@ -207,7 +207,8 @@ static void *__init map_fdt(phys_addr_t fdt)
 	 * Map up to MAX_FDT_SIZE bytes, but avoid overlap with
 	 * the kernel image.
 	 */
-	map_range(&ptep, fdt, (u64)_text > fdt ? min((u64)_text, efdt) : efdt,
+	*mapped_end = (u64)_text > fdt ? min((u64)_text, efdt) : efdt;
+	map_range(&ptep, fdt, *mapped_end,
 		  fdt, PAGE_KERNEL, IDMAP_ROOT_LEVEL,
 		  (pte_t *)init_idmap_pg_dir, false, 0);
 	dsb(ishst);
@@ -238,7 +239,7 @@ static bool __init ng_mappings_allowed(void)
 	return true;
 }
 
-asmlinkage void __init early_map_kernel(u64 boot_status, phys_addr_t fdt)
+asmlinkage phys_addr_t __init early_map_kernel(u64 boot_status, phys_addr_t fdt)
 {
 	static char const chosen_str[] __initconst = "/chosen";
 	u64 va_base, pa_base = (u64)&_text;
@@ -246,10 +247,16 @@ asmlinkage void __init early_map_kernel(u64 boot_status, phys_addr_t fdt)
 	int root_level = 4 - CONFIG_PGTABLE_LEVELS;
 	int va_bits = VA_BITS;
 	int chosen;
-	void *fdt_mapped = map_fdt(fdt);
+	phys_addr_t mapped_end;
+	void *fdt_mapped = map_fdt(fdt, &mapped_end);
 
 	/* Clear BSS and the initial page tables */
 	memset(__bss_start, 0, (char *)init_pg_end - (char *)__bss_start);
+
+	if (IS_ENABLED(CONFIG_ARM64_ONELI_FDT_TEST)) {
+		fdt = oneli_fdt_test_select(fdt, mapped_end);
+		fdt_mapped = (void *)fdt;
+	}
 
 	/* Parse the command line for CPU feature overrides */
 	chosen = fdt_path_offset(fdt_mapped, chosen_str);
@@ -286,4 +293,5 @@ asmlinkage void __init early_map_kernel(u64 boot_status, phys_addr_t fdt)
 
 	va_base = KIMAGE_VADDR + kaslr_offset;
 	map_kernel(kaslr_offset, va_base - pa_base, root_level);
+	return fdt;
 }
