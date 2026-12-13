@@ -321,6 +321,8 @@
 		vdd1v8-supply = <&oneli_s10b>;
 		vdd3v3-supply = <&oneli_l2b>;
 		reset-gpios = <&pm8350c_gpios 7 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&oneli_eusb2_reset_n>;
 	};
 };
 
@@ -548,5 +550,17 @@
 		vddrfa0p8-supply = <&oneli_pmu_rfa_0p8>;
 		vddrfa1p2-supply = <&oneli_pmu_rfa_1p2>;
 		vddrfa1p7-supply = <&oneli_pmu_rfa_1p7>;
+	};
+};
+
+&pm8350c_gpios {
+	oneli_eusb2_reset_n: eusb2-reset-n-state {
+		pins = "gpio7";
+		function = "normal";
+		power-source = <1>;
+		qcom,drive-strength = <2>;
+		bias-disable;
+		input-enable;
+		output-enable;
 	};
 };
