@@ -458,9 +458,18 @@ static bool memory(const void *t, int chosen, struct work *w, u64 limit)
 		/* Exact loader node only. No native consumer of this downstream
 		 * hint in the reviewed diagnostic configuration; never copy it.
 		 */
-		if (type && (strcmp(name,"memory") || len!=4 ||
-			     (be32(type)!=7 && be32(type)!=8)))
-			return false;
+		if (type) {
+			int child;
+			unsigned count=0;
+			if (strcmp(name,"memory") || len!=4 ||
+			    (be32(type)!=7 && be32(type)!=8))
+				return false;
+			fdt_for_each_subnode(child,t,0)
+				if (!strcmp(fdt_get_name(t,child,NULL),"memory"))
+					count++;
+			if (count!=1)
+				return false;
+		}
 		const u8 *r=prop(t,n,"reg",&len);
 		const u8 *u=prop(t,n,"linux,usable-memory",&ul);
 		unsigned first=w->np;
