@@ -338,21 +338,25 @@ static enum oneli_fdt_reason unknown_memory_reason(const void *t)
 	fdt_for_each_subnode(n,t,0) {
 		const char *name=fdt_get_name(t,n,NULL);
 		if (!strcmp(name,CH+1)) chosen++;
-		else if (!strncmp(name,"chosen@",7)) return ONELI_REASON_CHOSEN_ALIAS;
+		else if (!strncmp(name,"chosen@",7)) return ONELI_REASON_ROOT_SHAPE;
 		if (!strcmp(name,RM+1)) rm++;
-		else if (!strncmp(name,"reserved-memory@",16)) return ONELI_REASON_RESERVED_ALIAS;
+		else if (!strncmp(name,"reserved-memory@",16)) return ONELI_REASON_ROOT_SHAPE;
 	}
-	if (chosen!=1 || rm!=1) return ONELI_REASON_ROOT_COUNT;
+	if (chosen!=1 || rm!=1) return ONELI_REASON_ROOT_SHAPE;
 	n=absolute_path(t,"/ddr-regions");
-	if (n>=0 && (!no_children(t,n) ||
-	    !KEYS(t,n,"phandle","linux,phandle","name")))
-		return ONELI_REASON_DDR_REGIONS;
+	if (n>=0) {
+		if (!no_children(t,n))
+			return ONELI_REASON_DDR_CHILDREN;
+		if (!KEYS(t,n,"phandle","linux,phandle","name"))
+			return ONELI_REASON_DDR_KEYS;
+	}
 	n=absolute_path(t,"/mem-offline");
 	if (n>=0 && status_ok(t,n))
 		return ONELI_REASON_MEM_OFFLINE;
-	if (absolute_path(t,"/firmware/efi")>=0 ||
-	    absolute_path(t,"/chosen@0")>=0)
-		return ONELI_REASON_EFI_OR_CHOSEN_PATH;
+	if (absolute_path(t,"/firmware/efi")>=0)
+		return ONELI_REASON_EFI;
+	if (absolute_path(t,"/chosen@0")>=0)
+		return ONELI_REASON_ROOT_SHAPE;
 	return ONELI_REASON_NONE;
 }
 static bool memory(const void *t, int chosen, struct work *w, u64 limit)
