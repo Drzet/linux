@@ -342,6 +342,17 @@ SECTIONS
 		QUAD(0)
 		__pi_oneli_fdt_reason_end = .;
 	}
+	.data.oneli_fdt_site : ALIGN(8) {
+		__pi_oneli_fdt_site = .;
+		QUAD(0)
+		__pi_oneli_fdt_site_end = .;
+	}
+	ASSERT(__pi_oneli_fdt_site >= __init_end &&
+	       __pi_oneli_fdt_site >= __pi_oneli_fdt_reason_end &&
+	       __pi_oneli_fdt_site >= __pi_oneli_fdt_output_end &&
+	       (__pi_oneli_fdt_site & 7) == 0 &&
+	       __pi_oneli_fdt_site_end - __pi_oneli_fdt_site == 8,
+	       "Oneli FDT site storage lifetime or size error")
 	ASSERT(__pi_oneli_fdt_reason >= __init_end &&
 	       __pi_oneli_fdt_reason_end - __pi_oneli_fdt_reason == 8,
 	       "Oneli FDT reason storage lifetime or size error")

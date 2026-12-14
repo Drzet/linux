@@ -53,7 +53,7 @@ struct work {
 	unsigned default_cma;
 };
 struct result { enum oneli_fdt_status status; size_t bytes; bool valid;
-	enum oneli_fdt_reason reason; };
+	enum oneli_fdt_reason reason; enum oneli_chosen_site site; };
 
 static u64 be64(const void *p)
 {
@@ -540,7 +540,7 @@ static bool number(const void *t, int n, const char *key, u64 *value)
 	*value=len==8?be64(p):be32(p);
 	return true;
 }
-static bool bootargs(const char *s, int len, bool *nokaslr)
+static bool bootargs(const char *s, int len, bool *nokaslr, enum oneli_chosen_site *site)
 {
 	static const char forbidden[][48]={
 		"mem=", "memmap=", "initrd=", "cma=", "crashkernel=",
@@ -548,7 +548,7 @@ static bool bootargs(const char *s, int len, bool *nokaslr)
 		"hugetlb_cma=", "movablecore=", "kernelcore="
 	};
 	if (!s || len<2 || len>CMD_BYTES || s[len-1] || memchr(s,0,len-1))
-		return false;
+		return (*site=ONELI_SITE_ARGS_SHAPE, false);
 	*nokaslr=false;
 	for (int i=0; i<len-1;) {
 		int start;
@@ -558,13 +558,13 @@ static bool bootargs(const char *s, int len, bool *nokaslr)
 			/* Reject quoting/escaping rather than misparse sensitive
 			 * memory overrides relative to the kernel parser. */
 			if ((unsigned char)s[i]<32 || s[i]=='"' || s[i]=='\'' || s[i]=='\\')
-				return false;
+				return (*site=ONELI_SITE_ARGS_SYNTAX, false);
 			i++;
 		}
 		for (unsigned j=0; j<sizeof(forbidden)/sizeof(*forbidden); j++)
 			if (i-start>=(int)strlen(forbidden[j]) &&
 			    !memcmp(s+start,forbidden[j],strlen(forbidden[j])))
-				return false;
+				return (*site=ONELI_SITE_ARGS_FORBIDDEN, false);
 		if (i-start==7 && !memcmp(s+start,"nokaslr",7))
 			*nokaslr=true;
 	}
@@ -573,63 +573,67 @@ static bool bootargs(const char *s, int len, bool *nokaslr)
 /* Motorola's private string is not Linux bootconfig. Validate only a
  * bounded single text string; never interpret, copy or append it.
  */
-static bool mmi_bootconfig(const void *t,int n)
+static bool mmi_bootconfig(const void *t,int n, enum oneli_chosen_site *site)
 {
 	int len;
 	const u8 *v=prop(t,n,"mmi,bootconfig",&len);
 	if (!v)
-		return len==-FDT_ERR_NOTFOUND;
+		return len==-FDT_ERR_NOTFOUND ? true : (*site=ONELI_SITE_MMI, false);
 	if (len<2 || len>4096 || v[len-1])
-		return false;
+		return (*site=ONELI_SITE_MMI, false);
 	for (int i=0;i<len-1;i++)
 		if (v[i]!='\t' && v[i]!='\n' && (v[i]<32 || v[i]>126))
-			return false;
+			return (*site=ONELI_SITE_MMI, false);
 	return true;
 }
 static bool chosen_ok(const void *fw, int n, const void *t,
 		      struct region *initrd, const struct placement *p,
-		      bool *nokaslr)
+		      bool *nokaslr, enum oneli_chosen_site *site)
 {
 	int len;
 	const char *args=prop(fw,n,"bootargs",&len);
-	if (n<0 || !unique_props(fw,n,64) || !no_children(fw,n) ||
-	    !KEYS(fw,n,"bootargs","stdout-path","linux,stdout-path",
+	if (n<0 || !unique_props(fw,n,64) || !no_children(fw,n))
+		return (*site=ONELI_SITE_SHAPE, false);
+	if (!KEYS(fw,n,"bootargs","stdout-path","linux,stdout-path",
 		  "linux,initrd-start","linux,initrd-end","linux,usable-memory-range",
 		  "kaslr-seed","rng-seed","phandle","linux,phandle","name",
-		  "mmi,bootconfig") ||
-	    !mmi_bootconfig(fw,n) || !bootargs(args,len,nokaslr))
+		  "mmi,bootconfig"))
+		return (*site=ONELI_SITE_KEYS, false);
+	if (!mmi_bootconfig(fw,n,site) || !bootargs(args,len,nokaslr,site))
 		return false;
 	/* Source Cape UART and pinned native serial0 describe the same
 	 * UART MMIO. Do not copy downstream console paths/phandles. */
 	const char *console=prop(fw,n,"stdout-path",&len);
 	if (has(fw,n,"linux,stdout-path"))
-		return false;
+		return (*site=ONELI_SITE_LINUX_STDOUT, false);
 	if (console) {
 		if (!exact(fw,n,"stdout-path","/soc/qcom,qup_uart@99c000:115200n8") &&
 		    !(exact(fw,n,"stdout-path","serial0:115200n8") &&
 		      exact(fw,absolute_path(fw,"/aliases"),"serial0",
 			    "/soc/qcom,qup_uart@99c000")))
-			return false;
+			return (*site=ONELI_SITE_STDOUT, false);
 	}
 	if (!exact(t,absolute_path(t,CH),"stdout-path","serial0:115200n8") ||
 	    !exact(t,absolute_path(t,"/aliases"),"serial0",
 		   "/soc@0/geniqup@9c0000/serial@99c000"))
-		return false;
+		return (*site=ONELI_SITE_TEMPLATE_CONSOLE, false);
 	const void *seed=prop(fw,n,"kaslr-seed",&len);
 	if (seed && len!=8)
-		return false;
+		return (*site=ONELI_SITE_KASLR, false);
 	seed=prop(fw,n,"rng-seed",&len);
 	if (seed && (len<=0 || len>256))
-		return false;
+		return (*site=ONELI_SITE_RNG, false);
 	u64 a,b;
 	if (!number(fw,n,"linux,initrd-start",&a) ||
-	    !number(fw,n,"linux,initrd-end",&b) || b<=a ||
-	    !region(a,b-a,p->limit,initrd))
-		return false;
+	    !number(fw,n,"linux,initrd-end",&b))
+		return (*site=ONELI_SITE_INITRD_SHAPE, false);
+	if (b<=a || !region(a,b-a,p->limit,initrd))
+		return (*site=ONELI_SITE_INITRD_RANGE, false);
 	/* ARM64 boot protocol: both fit a 1 GiB aligned, <=32 GiB window. */
 	u64 low=a<p->image.start?a:p->image.start;
 	u64 high=b>p->image.end?b:p->image.end;
-	return high-(low&~((1ULL<<30)-1)) <= (32ULL<<30);
+	return high-(low&~((1ULL<<30)-1)) <= (32ULL<<30) ? true :
+		(*site=ONELI_SITE_INITRD_WINDOW, false);
 }
 static bool copy_prop(void *s,int dst,const void *fw,int n,const char *key)
 {
@@ -972,7 +976,7 @@ static enum oneli_fdt_status dynamic(const void *fw,void *s,struct work *w,
 }
 static enum oneli_fdt_status stage(const void *t,const void *fw,void *s,size_t cap,
 				    struct work *w,const struct placement *p,
-			    enum oneli_fdt_reason *reason)
+			    enum oneli_fdt_reason *reason, enum oneli_chosen_site *site)
 {
 	int n=absolute_path(fw,CH), dst;
 	struct region ir;
@@ -980,7 +984,7 @@ static enum oneli_fdt_status stage(const void *t,const void *fw,void *s,size_t c
 	if (!identity(fw)) return ONELI_IDENTITY;
 	enum oneli_fdt_reason why=unknown_memory_reason(fw,p->limit);
 	if (why!=ONELI_REASON_NONE) return unsupported(reason,why);
-	if (!chosen_ok(fw,n,t,&ir,p,&nokaslr)) return ONELI_CHOSEN;
+	if (!chosen_ok(fw,n,t,&ir,p,&nokaslr,site)) return ONELI_CHOSEN;
 	if (!memory(fw,n,w,p->limit)) return ONELI_MEMORY;
 	if (fdt_open_into(t,s,cap)) return ONELI_SPACE;
 	enum oneli_fdt_status status=reservations(t,fw,s,w,p,ir,reason);
@@ -1048,7 +1052,7 @@ static struct result adapt(struct input t,struct input fw,struct buffer out,
 	struct work *w=tmp.p;
 	void *s=(u8 *)tmp.p+META;
 	memset(w,0,META);
-	r.status=stage(t.p,fw.p,s,tmp.n-META,w,p,&r.reason);
+	r.status=stage(t.p,fw.p,s,tmp.n-META,w,p,&r.reason,&r.site);
 	if (r.status==ONELI_SELECTED) {
 		size_t n;
 		if (fdt_pack(s) || !valid_tree((struct input){s,tmp.n-META},&n) ||
