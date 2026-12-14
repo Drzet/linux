@@ -331,7 +331,79 @@ static int absolute_path(const void *t,const char *path)
 	}
 	return offset;
 }
-static enum oneli_fdt_reason unknown_memory_reason(const void *t)
+/*
+ * Cape's optional PASR driver consumes this geometry, not the allocator.
+ * Motorola removes mem-offline; refuse active/ambiguous instances below.
+ * Validate the closed loader grammar, then discard. Never derive a RAM
+ * bank, an exclusion or a refresh operation from these records.
+ */
+static bool ddr_metadata(const void *t, int n, u64 limit)
+{
+	static const char keys[][48]={"region0","region1","region2","region3"};
+	struct region spans[4];
+	unsigned count=0;
+	if (!unique_props(t,n,7) ||
+	    !KEYS(t,n,"phandle","linux,phandle","name",
+		  "region0","region1","region2","region3"))
+		return false;
+	for (unsigned i=0;i<4;i++) {
+		int len;
+		const u8 *v=prop(t,n,keys[i],&len);
+		struct region r;
+		u64 offset,index,granule,g,segments;
+		if (!v)
+			continue;
+		if (i!=count || len!=40 || !pair(v,limit,&r) || !aligned(r))
+			return false;
+		offset=be64(v+16); index=be64(v+24); granule=be64(v+32);
+		if (offset>=r.end-r.start || offset%PAGE || index>255 ||
+		    granule>0xffffffffULL || granule>(limit>>20))
+			return false;
+		if (!granule) {
+			if (offset || index)
+				return false;
+		} else {
+			g=granule<<20;
+			if ((granule&(granule-1)) || (r.start+offset)%g ||
+			    g>r.end-r.start-offset)
+				return false;
+			segments=(r.end-r.start-offset)/g;
+			if (segments>0x100000000ULL-index)
+				return false;
+		}
+		if (!insert(r,spans,&count,4))
+			return false;
+	}
+	return true;
+}
+static bool base_name(const char *name,const char *base)
+{
+	size_t len=strlen(base);
+	return !strncmp(name,base,len) && (!name[len] || name[len]=='@');
+}
+/* No alternate name, duplicate, nested instance, or ambiguous status
+ * may hide an enabled PASR consumer. Only one exact disabled root node
+ * (or complete absence) is accepted.
+ */
+static bool offline_inactive(const void *t)
+{
+	int n=-1, found=-1;
+	while ((n=fdt_next_node(t,n,NULL))>=0) {
+		const char *name=fdt_get_name(t,n,NULL);
+		if (!name)
+			return false;
+		if (!base_name(name,"mem-offline") &&
+		    fdt_node_check_compatible(t,n,"qcom,mem-offline"))
+			continue;
+		if (found>=0 || strcmp(name,"mem-offline") ||
+		    fdt_parent_offset(t,n)!=0 || !unique_props(t,n,32) ||
+		    !no_children(t,n) || !exact(t,n,"status","disabled"))
+			return false;
+		found=n;
+	}
+	return n==-FDT_ERR_NOTFOUND;
+}
+static enum oneli_fdt_reason unknown_memory_reason(const void *t,u64 limit)
 {
 	int n;
 	unsigned chosen=0, rm=0;
@@ -345,13 +417,20 @@ static enum oneli_fdt_reason unknown_memory_reason(const void *t)
 	if (chosen!=1 || rm!=1) return ONELI_REASON_ROOT_SHAPE;
 	n=absolute_path(t,"/ddr-regions");
 	if (n>=0) {
+		unsigned count=0;
+		int child;
 		if (!no_children(t,n))
 			return ONELI_REASON_DDR_CHILDREN;
-		if (!KEYS(t,n,"phandle","linux,phandle","name"))
+		fdt_for_each_subnode(child,t,0) {
+			const char *name=fdt_get_name(t,child,NULL);
+			if (base_name(name,"ddr-regions"))
+				count++;
+		}
+		if (count!=1 || strcmp(fdt_get_name(t,n,NULL),"ddr-regions") ||
+		    !ddr_metadata(t,n,limit))
 			return ONELI_REASON_DDR_KEYS;
 	}
-	n=absolute_path(t,"/mem-offline");
-	if (n>=0 && status_ok(t,n))
+	if (!offline_inactive(t))
 		return ONELI_REASON_MEM_OFFLINE;
 	if (absolute_path(t,"/firmware/efi")>=0)
 		return ONELI_REASON_EFI;
@@ -373,7 +452,14 @@ static bool memory(const void *t, int chosen, struct work *w, u64 limit)
 		if (!is_mem || fdt_subnode_offset(t,0,name)!=n ||
 		    !unique_props(t,n,16) || !no_children(t,n) ||
 		    !KEYS(t,n,"device_type","reg","linux,usable-memory","status","name",
-			  "phandle","linux,phandle"))
+			  "phandle","linux,phandle","ddr_device_type"))
+			return false;
+		const u8 *type=prop(t,n,"ddr_device_type",&len);
+		/* Exact loader node only. No native consumer of this downstream
+		 * hint in the reviewed diagnostic configuration; never copy it.
+		 */
+		if (type && (strcmp(name,"memory") || len!=4 ||
+			     (be32(type)!=7 && be32(type)!=8)))
 			return false;
 		const u8 *r=prop(t,n,"reg",&len);
 		const u8 *u=prop(t,n,"linux,usable-memory",&ul);
@@ -475,6 +561,22 @@ static bool bootargs(const char *s, int len, bool *nokaslr)
 	}
 	return true;
 }
+/* Motorola's private string is not Linux bootconfig. Validate only a
+ * bounded single text string; never interpret, copy or append it.
+ */
+static bool mmi_bootconfig(const void *t,int n)
+{
+	int len;
+	const u8 *v=prop(t,n,"mmi,bootconfig",&len);
+	if (!v)
+		return len==-FDT_ERR_NOTFOUND;
+	if (len<2 || len>4096 || v[len-1])
+		return false;
+	for (int i=0;i<len-1;i++)
+		if (v[i]!='\t' && v[i]!='\n' && (v[i]<32 || v[i]>126))
+			return false;
+	return true;
+}
 static bool chosen_ok(const void *fw, int n, const void *t,
 		      struct region *initrd, const struct placement *p,
 		      bool *nokaslr)
@@ -484,8 +586,9 @@ static bool chosen_ok(const void *fw, int n, const void *t,
 	if (n<0 || !unique_props(fw,n,64) || !no_children(fw,n) ||
 	    !KEYS(fw,n,"bootargs","stdout-path","linux,stdout-path",
 		  "linux,initrd-start","linux,initrd-end","linux,usable-memory-range",
-		  "kaslr-seed","rng-seed","phandle","linux,phandle","name") ||
-	    !bootargs(args,len,nokaslr))
+		  "kaslr-seed","rng-seed","phandle","linux,phandle","name",
+		  "mmi,bootconfig") ||
+	    !mmi_bootconfig(fw,n) || !bootargs(args,len,nokaslr))
 		return false;
 	/* Source Cape UART and pinned native serial0 describe the same
 	 * UART MMIO. Do not copy downstream console paths/phandles. */
@@ -866,7 +969,7 @@ static enum oneli_fdt_status stage(const void *t,const void *fw,void *s,size_t c
 	struct region ir;
 	bool nokaslr;
 	if (!identity(fw)) return ONELI_IDENTITY;
-	enum oneli_fdt_reason why=unknown_memory_reason(fw);
+	enum oneli_fdt_reason why=unknown_memory_reason(fw,p->limit);
 	if (why!=ONELI_REASON_NONE) return unsupported(reason,why);
 	if (!chosen_ok(fw,n,t,&ir,p,&nokaslr)) return ONELI_CHOSEN;
 	if (!memory(fw,n,w,p->limit)) return ONELI_MEMORY;
