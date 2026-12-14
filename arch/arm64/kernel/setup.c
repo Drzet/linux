@@ -172,6 +172,7 @@ static void __init smp_build_mpidr_hash(void)
 
 #ifdef CONFIG_ARM64_ONELI_FDT_TEST
 extern u8 __pi_oneli_fdt_output_end[];
+extern u64 __pi_oneli_fdt_reason;
 static const struct oneli_fdt_report *oneli_report(void)
 {
 	return (void *)(__pi_oneli_fdt_output_end-sizeof(struct oneli_fdt_report));
@@ -190,6 +191,23 @@ static int __init oneli_fdt_status_init(void)
 	return sysfs_create_file(firmware_kobj,&oneli_fdt_attr.attr);
 }
 late_initcall(oneli_fdt_status_init);
+
+static ssize_t oneli_fdt_reason_show(struct kobject *kobj,
+				    struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "v1 %llu\n",
+			  oneli_reason_code(oneli_report()->status,
+					    __pi_oneli_fdt_reason));
+}
+
+static struct kobj_attribute oneli_fdt_reason_attr=__ATTR_RO(oneli_fdt_reason);
+static int __init oneli_fdt_reason_init(void)
+{
+	pr_info("oneli-fdt-reason: v1 %llu\n",
+		oneli_reason_code(oneli_report()->status, __pi_oneli_fdt_reason));
+	return sysfs_create_file(firmware_kobj,&oneli_fdt_reason_attr.attr);
+}
+late_initcall(oneli_fdt_reason_init);
 #endif
 
 static void __init setup_machine_fdt(phys_addr_t dt_phys)

@@ -336,6 +336,15 @@ SECTIONS
 		. = __pi_oneli_fdt_output + 256 * 1024;
 		__pi_oneli_fdt_output_end = .;
 	}
+	/* Separate live report: do not consume the v1 transaction capacity. */
+	.data.oneli_fdt_reason : ALIGN(8) {
+		__pi_oneli_fdt_reason = .;
+		QUAD(0)
+		__pi_oneli_fdt_reason_end = .;
+	}
+	ASSERT(__pi_oneli_fdt_reason >= __init_end &&
+	       __pi_oneli_fdt_reason_end - __pi_oneli_fdt_reason == 8,
+	       "Oneli FDT reason storage lifetime or size error")
 	ASSERT(__pi_oneli_fdt_template_end > __pi_oneli_fdt_template &&
 	       __pi_oneli_fdt_template_end - __pi_oneli_fdt_template <= 256 * 1024,
 	       "Oneli FDT template is missing or oversized")

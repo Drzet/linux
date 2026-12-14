@@ -10,6 +10,7 @@
 extern u8 oneli_fdt_template[], oneli_fdt_template_end[];
 extern u8 oneli_fdt_scratch[], oneli_fdt_scratch_end[];
 extern u8 oneli_fdt_output[], oneli_fdt_output_end[];
+extern u64 oneli_fdt_reason;
 
 static struct oneli_fdt_report *report(void)
 {
@@ -40,6 +41,7 @@ phys_addr_t oneli_fdt_test_select(phys_addr_t fdt, phys_addr_t mapped_end)
 	size_t bytes;
 	r->status=ONELI_BOUNDS;
 	r->valid=0;
+	oneli_fdt_reason=ONELI_REASON_NONE;
 	if (!oneli_fdt_test_can_map(fdt) || mapped_end<fdt ||
 	    mapped_end-fdt<sizeof(struct fdt_header))
 		return fdt;
@@ -69,6 +71,7 @@ phys_addr_t oneli_fdt_test_select(phys_addr_t fdt, phys_addr_t mapped_end)
 		(struct buffer){oneli_fdt_scratch,oneli_fdt_scratch_end-oneli_fdt_scratch},
 		&p);
 	r->status=result.status;
+	oneli_fdt_reason=oneli_reason_code(result.status,result.reason);
 	if (result.status!=ONELI_SELECTED)
 		return fdt;
 	retire_seeds((void *)fdt);

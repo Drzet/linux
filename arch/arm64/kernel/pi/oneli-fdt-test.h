@@ -52,7 +52,8 @@ struct work {
 	unsigned np, nb, nf, ns, nd;
 	unsigned default_cma;
 };
-struct result { enum oneli_fdt_status status; size_t bytes; bool valid; };
+struct result { enum oneli_fdt_status status; size_t bytes; bool valid;
+	enum oneli_fdt_reason reason; };
 
 static u64 be64(const void *p)
 {
@@ -330,27 +331,29 @@ static int absolute_path(const void *t,const char *path)
 	}
 	return offset;
 }
-static bool no_unknown_memory(const void *t)
+static enum oneli_fdt_reason unknown_memory_reason(const void *t)
 {
 	int n;
 	unsigned chosen=0, rm=0;
 	fdt_for_each_subnode(n,t,0) {
 		const char *name=fdt_get_name(t,n,NULL);
 		if (!strcmp(name,CH+1)) chosen++;
-		else if (!strncmp(name,"chosen@",7)) return false;
+		else if (!strncmp(name,"chosen@",7)) return ONELI_REASON_CHOSEN_ALIAS;
 		if (!strcmp(name,RM+1)) rm++;
-		else if (!strncmp(name,"reserved-memory@",16)) return false;
+		else if (!strncmp(name,"reserved-memory@",16)) return ONELI_REASON_RESERVED_ALIAS;
 	}
-	if (chosen!=1 || rm!=1) return false;
+	if (chosen!=1 || rm!=1) return ONELI_REASON_ROOT_COUNT;
 	n=absolute_path(t,"/ddr-regions");
 	if (n>=0 && (!no_children(t,n) ||
 	    !KEYS(t,n,"phandle","linux,phandle","name")))
-		return false;
+		return ONELI_REASON_DDR_REGIONS;
 	n=absolute_path(t,"/mem-offline");
 	if (n>=0 && status_ok(t,n))
-		return false;
-	return absolute_path(t,"/firmware/efi")<0 &&
-		absolute_path(t,"/chosen@0")<0;
+		return ONELI_REASON_MEM_OFFLINE;
+	if (absolute_path(t,"/firmware/efi")>=0 ||
+	    absolute_path(t,"/chosen@0")>=0)
+		return ONELI_REASON_EFI_OR_CHOSEN_PATH;
+	return ONELI_REASON_NONE;
 }
 static bool memory(const void *t, int chosen, struct work *w, u64 limit)
 {
@@ -642,9 +645,18 @@ static bool splash_label(const void *fw,int n,const char *name,struct region r)
 		v && len==19 && !v[len-1] && !memchr(v,0,len-1) &&
 		KEYS(fw,n,"reg","label","no-map","status","name","phandle","linux,phandle");
 }
+/* Keep the first terminal rejection only. */
+static enum oneli_fdt_status unsupported(enum oneli_fdt_reason *reason,
+					  enum oneli_fdt_reason site)
+{
+	if (*reason == ONELI_REASON_NONE)
+		*reason = site;
+	return ONELI_UNSUPPORTED;
+}
+
 static enum oneli_fdt_status reservations(const void *t,const void *fw,void *s,
 					  struct work *w,const struct placement *p,
-					  struct region initrd)
+					  struct region initrd, enum oneli_fdt_reason *reason)
 {
 	int n, len, rm=absolute_path(t,RM), fm=absolute_path(fw,RM);
 	struct region source=p->source;
@@ -681,13 +693,13 @@ static enum oneli_fdt_status reservations(const void *t,const void *fw,void *s,
 		if (!v) {
 			if (!has(fw,n,"size")) {
 				if (!placeholder_ok(fw,n,name,nomap))
-					return ONELI_UNSUPPORTED;
+					return unsupported(reason, ONELI_REASON_PLACEHOLDER_METADATA);
 				continue;
 			}
 			/* A live allocation of a formerly unallocated secure node
 			 * is outside the reviewed policy, even without its label. */
 			if (placeholder(name))
-				return ONELI_UNSUPPORTED;
+				return unsupported(reason, ONELI_REASON_PLACEHOLDER_DYNAMIC);
 			/* Only standard reusable CMA pools, without downstream
 			 * references/unknown allocation semantics. */
 			if (nomap || !flag(fw,n,"reusable") ||
@@ -697,13 +709,13 @@ static enum oneli_fdt_status reservations(const void *t,const void *fw,void *s,
 			    w->nd>=MAX_POOLS ||
 			    (has(fw,n,"linux,cma-default") &&
 			     (!flag(fw,n,"linux,cma-default") || ++w->default_cma>1)))
-				return ONELI_UNSUPPORTED;
+				return unsupported(reason, ONELI_REASON_DYNAMIC_POOL);
 			w->pools[w->nd++]=n;
 			continue;
 		}
 		struct region r;
 		if (placeholder(name))
-			return ONELI_UNSUPPORTED;
+			return unsupported(reason, ONELI_REASON_PLACEHOLDER_FIXED);
 		if (len!=16 || !pair(v,p->limit,&r) || !aligned(r) ||
 		    !insert(r,w->stock,&w->ns,MAX_STOCK))
 			return ONELI_RESERVATION;
@@ -716,11 +728,11 @@ static enum oneli_fdt_status reservations(const void *t,const void *fw,void *s,
 			    !KEYS(fw,n,"reg","compatible","no-map","status","name","phandle",
 				  "linux,phandle","record-size","console-size","pmsg-size",
 				  "ftrace-size","mem-type","ecc-size"))
-				return ONELI_UNSUPPORTED;
+				return unsupported(reason, ONELI_REASON_RAMOOPS_LAYOUT);
 		} else if (!splash_label(fw,n,name,r) &&
 			   !KEYS(fw,n,"reg","no-map","compatible","status","name",
 				 "phandle","linux,phandle"))
-			return ONELI_UNSUPPORTED;
+			return unsupported(reason, ONELI_REASON_FIXED_PROPERTIES);
 		if (intersects(w,r)) {
 			bool split=r.start==0x80640000 && r.end==0x80800000;
 			if (!nomap || !known_native(name,r) ||
@@ -732,7 +744,7 @@ static enum oneli_fdt_status reservations(const void *t,const void *fw,void *s,
 		} else {
 			if (has(fw,n,"compatible") && !ramoops &&
 			    !(splash && r.start==0xb8000000 && r.end-r.start==0x2b00000))
-				return ONELI_UNSUPPORTED;
+				return unsupported(reason, ONELI_REASON_FIXED_COMPATIBLE);
 			if (!occupy(w,r,nomap?NOMAP:0) || !add_span(s,r,nomap))
 				return ONELI_RESERVATION;
 		}
@@ -843,17 +855,19 @@ static enum oneli_fdt_status dynamic(const void *fw,void *s,struct work *w,
 	return ONELI_SELECTED;
 }
 static enum oneli_fdt_status stage(const void *t,const void *fw,void *s,size_t cap,
-				    struct work *w,const struct placement *p)
+				    struct work *w,const struct placement *p,
+			    enum oneli_fdt_reason *reason)
 {
 	int n=absolute_path(fw,CH), dst;
 	struct region ir;
 	bool nokaslr;
 	if (!identity(fw)) return ONELI_IDENTITY;
-	if (!no_unknown_memory(fw)) return ONELI_UNSUPPORTED;
+	enum oneli_fdt_reason why=unknown_memory_reason(fw);
+	if (why!=ONELI_REASON_NONE) return unsupported(reason,why);
 	if (!chosen_ok(fw,n,t,&ir,p,&nokaslr)) return ONELI_CHOSEN;
 	if (!memory(fw,n,w,p->limit)) return ONELI_MEMORY;
 	if (fdt_open_into(t,s,cap)) return ONELI_SPACE;
-	enum oneli_fdt_status status=reservations(t,fw,s,w,p,ir);
+	enum oneli_fdt_status status=reservations(t,fw,s,w,p,ir,reason);
 	if (status!=ONELI_SELECTED) return status;
 	status=dynamic(fw,s,w,p);
 	if (status!=ONELI_SELECTED) return status;
@@ -891,7 +905,7 @@ static struct result adapt(struct input t,struct input fw,struct buffer out,
 			   struct buffer tmp,const struct placement *p)
 {
 	struct input spans[]={t,fw,{out.p,out.n},{tmp.p,tmp.n}};
-	struct result r={ONELI_BOUNDS,0,false};
+	struct result r={.status=ONELI_BOUNDS};
 	size_t bytes, tn;
 	if (!p || !p->limit || !p->cma_align ||
 	    (p->cma_align&(p->cma_align-1)) || sizeof(struct work)>META ||
@@ -918,7 +932,7 @@ static struct result adapt(struct input t,struct input fw,struct buffer out,
 	struct work *w=tmp.p;
 	void *s=(u8 *)tmp.p+META;
 	memset(w,0,META);
-	r.status=stage(t.p,fw.p,s,tmp.n-META,w,p);
+	r.status=stage(t.p,fw.p,s,tmp.n-META,w,p,&r.reason);
 	if (r.status==ONELI_SELECTED) {
 		size_t n;
 		if (fdt_pack(s) || !valid_tree((struct input){s,tmp.n-META},&n) ||
