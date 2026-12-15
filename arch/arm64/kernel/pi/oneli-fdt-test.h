@@ -909,7 +909,7 @@ static bool splash_label(const void *fw,int n,const char *name,struct region r)
 }
 /* Stock Cape overlay and native diagnostic share exactly one ramoops
  * range. Require the recorded layout, no alternate allocation or mapping. */
-static bool ramoops_u32(const void *f,int n,const char *key,u32 value,bool optional)
+static bool ramoops_u32(const void *f,int n,const char *key,unsigned value,bool optional)
 {
 	int len;
 	const u8 *v=prop(f,n,key,&len);
