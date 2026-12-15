@@ -907,6 +907,29 @@ static bool splash_label(const void *fw,int n,const char *name,struct region r)
 		v && len==19 && !v[len-1] && !memchr(v,0,len-1) &&
 		KEYS(fw,n,"reg","label","no-map","status","name","phandle","linux,phandle");
 }
+/* Stock Cape overlay and native diagnostic share exactly one ramoops
+ * range. Require the recorded layout, no alternate allocation or mapping. */
+static bool ramoops_u32(const void *f,int n,const char *key,u32 value,bool optional)
+{
+	int len;
+	const u8 *v=prop(f,n,key,&len);
+	return v ? len==4 && be32(v)==value : optional && !has(f,n,key);
+}
+static bool ramoops_layout(const void *f,int n,struct region r)
+{
+	return r.start==0xae000000 && r.end==0xae060000 &&
+		exact(f,n,"compatible","ramoops") && flag(f,n,"no-map") &&
+		unique_props(f,n,48) && no_children(f,n) &&
+		KEYS(f,n,"reg","compatible","no-map","status","name","phandle",
+		     "linux,phandle","record-size","console-size","pmsg-size",
+		     "ftrace-size","mem-type","ecc-size") &&
+		ramoops_u32(f,n,"record-size",0x20000,false) &&
+		ramoops_u32(f,n,"console-size",0x40000,false) &&
+		ramoops_u32(f,n,"pmsg-size",0,true) &&
+		ramoops_u32(f,n,"ftrace-size",0,true) &&
+		ramoops_u32(f,n,"mem-type",0,true) &&
+		ramoops_u32(f,n,"ecc-size",0,true);
+}
 /* Keep the first terminal rejection only. */
 static enum oneli_fdt_status unsupported(enum oneli_fdt_reason *reason,
 					  enum oneli_fdt_reason site)
@@ -922,6 +945,8 @@ static enum oneli_fdt_status reservations(const void *t,const void *fw,void *s,
 {
 	int n, len, rm=absolute_path(t,RM), fm=absolute_path(fw,RM);
 	struct region source=p->source;
+	const struct region logram={0xae000000,0xae060000};
+	bool native_log=false,stock_log=false;
 	if (rm<0 || fm<0 || !cells2(t,rm) || !cells2(fw,fm) ||
 	    !flag(t,rm,"ranges") || !flag(fw,fm,"ranges") ||
 	    !unique_props(fw,fm,16) ||
@@ -934,7 +959,14 @@ static enum oneli_fdt_status reservations(const void *t,const void *fw,void *s,
 		if (!status_ok(t,n) || !v || len!=16 || !pair(v,p->limit,&r) ||
 		    !aligned(r) || !occupy(w,r,NATIVE|(flag(t,n,"no-map")?NOMAP:0)))
 			return ONELI_TEMPLATE;
+		if (exact(t,n,"compatible","ramoops") || overlap(r,logram)) {
+			const char *name=fdt_get_name(t,n,NULL);
+			if (native_log || !name || strcmp(name,"ramoops@ae000000") ||
+			    !ramoops_layout(t,n,r)) return ONELI_TEMPLATE;
+			native_log=true;
+		}
 	}
+	if (!native_log) return ONELI_TEMPLATE;
 	struct region ir;
 	if (!rounded(initrd,p->limit,&ir) || !in_bank(w,ir) ||
 	    !in_bank(w,p->image) || !aligned(p->image) ||
@@ -981,16 +1013,18 @@ static enum oneli_fdt_status reservations(const void *t,const void *fw,void *s,
 		if (len!=16 || !pair(v,p->limit,&r) || !aligned(r) ||
 		    !insert(r,w->stock,&w->ns,MAX_STOCK))
 			return ONELI_RESERVATION;
-		/* Known PVT splash/ramoops ranges are exclusions only. A
-		 * driver is not activated from a stock reservation. */
+		/* The exact native ramoops node already owns this reservation.
+		 * Do not copy the stock node or create another span. */
 		bool ramoops=exact(fw,n,"compatible","ramoops");
 		bool splash=exact(fw,n,"compatible","qcom,cont-splash");
 		if (ramoops) {
-			if (r.start!=0xae000000 || r.end-r.start!=0x60000 ||
-			    !KEYS(fw,n,"reg","compatible","no-map","status","name","phandle",
-				  "linux,phandle","record-size","console-size","pmsg-size",
-				  "ftrace-size","mem-type","ecc-size"))
+			if (stock_log || strcmp(name,"ramoops_mem") ||
+			    !ramoops_layout(fw,n,r))
 				return unsupported(reason, ONELI_REASON_RAMOOPS_LAYOUT);
+			if (!covered(w,r,NATIVE|NOMAP,true))
+				return ONELI_RESERVATION;
+			stock_log=true;
+			continue;
 		} else if (!splash_label(fw,n,name,r) &&
 			   !KEYS(fw,n,"reg","no-map","compatible","status","name",
 				 "phandle","linux,phandle"))
@@ -1004,13 +1038,14 @@ static enum oneli_fdt_status reservations(const void *t,const void *fw,void *s,
 			     !(r.start==0x80900000 && exact(fw,n,"compatible","qcom,smem"))))
 				return ONELI_RESERVATION;
 		} else {
-			if (has(fw,n,"compatible") && !ramoops &&
+			if (has(fw,n,"compatible") &&
 			    !(splash && r.start==0xb8000000 && r.end-r.start==0x2b00000))
 				return unsupported(reason, ONELI_REASON_FIXED_COMPATIBLE);
 			if (!occupy(w,r,nomap?NOMAP:0) || !add_span(s,r,nomap))
 				return ONELI_RESERVATION;
 		}
 	}
+	if (!stock_log) return unsupported(reason, ONELI_REASON_RAMOOPS_LAYOUT);
 	/* Keep retired source backing owned until reboot; no consumer can
 	 * allocate over it. The selected output is inside reserved Image. */
 	if (!add_span(s,source,false))
@@ -1024,6 +1059,8 @@ static enum oneli_fdt_status reservations(const void *t,const void *fw,void *s,
 		if (fdt_get_mem_rsv(fw,i,&a,&z) || !region(a,z,p->limit,&r) ||
 		    !rounded(r,p->limit,&page))
 			return ONELI_RESERVATION;
+		/* The reviewed stock layout has no header alias of log RAM. */
+		if (overlap(page,logram)) return ONELI_RESERVATION;
 		/* Linux scans dynamic reserved-memory before header memreserve.
 		 * Mirror uncovered ranges before that scan; existing full
 		 * coverage (including source, Image and initrd) is enough. */

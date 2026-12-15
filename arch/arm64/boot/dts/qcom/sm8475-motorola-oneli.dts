@@ -82,6 +82,15 @@
 	};
 
 	reserved-memory {
+		/* Motorola Cape common overlay: same stock persistent RAM layout. */
+		ramoops@ae000000 {
+			compatible = "ramoops";
+			reg = <0x0 0xae000000 0x0 0x60000>;
+			no-map;
+			record-size = <0x20000>;
+			console-size = <0x40000>;
+		};
+
 		adsp_mem: memory@85700000 {
 			reg = <0x0 0x85700000 0x0 0x2800000>;
 			no-map;
