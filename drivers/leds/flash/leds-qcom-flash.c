@@ -8,6 +8,7 @@
 #include <linux/leds.h>
 #include <linux/led-class-flash.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
@@ -190,6 +191,7 @@ struct qcom_flash_led {
 	u8				*chan_id;
 	u8				chan_count;
 	bool				enabled;
+	bool				timed_only;
 };
 
 static int set_flash_module_en(struct qcom_flash_led *led, bool en)
@@ -590,6 +592,13 @@ static int qcom_flash_led_brightness_set(struct led_classdev *led_cdev,
 	bool enable = !!brightness;
 	int rc;
 
+	/* The isolated Oneli diagnostic uses only hardware-timed flashes.
+	 * Do not let the ordinary LED brightness/trigger path bypass the
+	 * safety timer. Keep LED_OFF available for cleanup.
+	 */
+	if (led->timed_only && enable)
+		return -EOPNOTSUPP;
+
 	rc = set_flash_strobe(led, SW_STROBE, false);
 	if (rc)
 		return rc;
@@ -944,6 +953,10 @@ static int qcom_flash_led_probe(struct platform_device *pdev)
 		}
 
 		led->flash_data = flash_data;
+		/* Native board only; the downstream fallback identity is moto,oneli. */
+		led->timed_only = of_machine_is_compatible("motorola,oneli") &&
+			device_property_match_string(dev, "compatible",
+					     "qcom,pm8350c-flash-led") >= 0;
 		rc = qcom_flash_register_led_device(dev, child, led);
 		if (rc < 0)
 			goto release;
