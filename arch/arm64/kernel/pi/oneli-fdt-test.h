@@ -586,18 +586,160 @@ static bool mmi_bootconfig(const void *t,int n, enum oneli_chosen_site *site)
 			return (*site=ONELI_SITE_MMI, false);
 	return true;
 }
+/* Bounded metadata is checked in the original tree and never imported.
+ * These are reader limits for the reviewed Oneli configuration, not a
+ * claim of a universal firmware schema. No metadata value is authoritative.
+ */
+#define CHOSEN_METADATA_BYTES 2592
+static bool metadata_charge(unsigned *bytes, int len)
+{
+	if (len<0 || *bytes>CHOSEN_METADATA_BYTES ||
+	    (unsigned)len>CHOSEN_METADATA_BYTES-*bytes)
+		return false;
+	*bytes+=(unsigned)len;
+	return true;
+}
+static bool metadata_text(const u8 *v,int len,unsigned min,unsigned max)
+{
+	if (len<0 || (unsigned)len<min || (unsigned)len>max || v[len-1])
+		return false;
+	for (int i=0;i<len-1;i++)
+		if (v[i]<32 || v[i]>126)
+			return false;
+	return true;
+}
+static bool metadata_size(const u8 *v,int len)
+{
+	uint32_t value=0;
+	if (!metadata_text(v,len,4,13) || v[len-3]!='G' || v[len-2]!='B' ||
+	    (len>4 && v[0]=='0'))
+		return false;
+	for (int i=0;i<len-3;i++) {
+		unsigned digit=v[i]-'0';
+		if (digit>9 || value>(0xffffffffU-digit)/10)
+			return false;
+		value=value*10+digit;
+	}
+	return true;
+}
+static bool metadata_storage(const void *fw,int n,unsigned *bytes)
+{
+	static const char keys[][48]={"type","size","manufacturer","product","firmware"};
+	static const unsigned caps[]={4,13,9,17,5};
+	if (!unique_props(fw,n,5) || !no_children(fw,n) ||
+	    !props_only(fw,n,keys,5))
+		return false;
+	for (unsigned i=0;i<5;i++) {
+		int len;
+		const u8 *v=prop(fw,n,keys[i],&len);
+		if (!v || !metadata_charge(bytes,len) ||
+		    !metadata_text(v,len,2,caps[i]))
+			return false;
+		if (i==0 && (len!=4 || memcmp(v,"UFS",4)))
+			return false;
+		if (i==1 && !metadata_size(v,len))
+			return false;
+	}
+	return true;
+}
+static bool metadata_signatures(const void *fw,int n,unsigned *bytes)
+{
+	unsigned seen=0,count=0;
+	int off;
+	if (!unique_props(fw,n,18) || !no_children(fw,n))
+		return false;
+	fdt_for_each_property_offset(off,fw,n) {
+		const char *key;
+		int len;
+		const u8 *v=fdt_getprop_by_offset(fw,off,&key,&len);
+		if (!v || !key[0] || key[1] || key[0]<'0' || key[0]>'A')
+			return false;
+		unsigned i=key[0]-'0';
+		if ((seen&(1U<<i)) || !metadata_charge(bytes,len))
+			return false;
+		if (i==0 ? (len!=1 || v[0]) : !metadata_text(v,len,2,138))
+			return false;
+		seen|=1U<<i;
+		count++;
+	}
+	return off==-FDT_ERR_NOTFOUND && count && seen==((1U<<count)-1);
+}
+static bool metadata_children(const void *fw,int n,unsigned *bytes)
+{
+	unsigned seen=0;
+	int child;
+	fdt_for_each_subnode(child,fw,n) {
+		const char *name=fdt_get_name(fw,child,NULL);
+		if (!name)
+			return false;
+		if (!strcmp(name,"mmi,storage")) {
+			if ((seen&1) || !metadata_storage(fw,child,bytes))
+				return false;
+			seen|=1;
+		} else if (!strcmp(name,"mmi,bl_sigs")) {
+			if ((seen&2) || !metadata_signatures(fw,child,bytes))
+				return false;
+			seen|=2;
+		} else {
+			return false;
+		}
+	}
+	return child==-FDT_ERR_NOTFOUND;
+}
+static bool metadata_root(const void *fw,int n,unsigned *bytes)
+{
+	static const char old[][48]={"bootargs","stdout-path","linux,stdout-path",
+		"linux,initrd-start","linux,initrd-end","linux,usable-memory-range",
+		"kaslr-seed","rng-seed","phandle","linux,phandle","name","mmi,bootconfig"};
+	static const char words[][48]={"mmi,display_auto_detect_s","mmi,display_auto_detect",
+		"mmi,prod_id","linux,serialhigh","linux,seriallow","linux,hwrev",
+		"mmi,boot_seq","mmi,mbmversion","mmi,powerup_reason"};
+	static const char longs[][48]={"mmi,panel_ver_s","mmi,panel_id_s",
+		"mmi,panel_ver","mmi,panel_id"};
+	static const char strings[][48]={"mmi,displayport","mmi,ecompass","mmi,fps",
+		"mmi,nfc","mmi,uwb","mmi,battid","mmi,chipid","mmi,panel_name_s",
+		"mmi,panel_name","mmi,msm_hw"};
+	static const unsigned caps[]={5,5,5,7,6,11,17,20,39,14};
+	int off;
+	fdt_for_each_property_offset(off,fw,n) {
+		const char *key;
+		int len;
+		const u8 *v=fdt_getprop_by_offset(fw,off,&key,&len);
+		if (!v)
+			return false;
+		if (key_in(key,old,sizeof(old)/sizeof(*old)))
+			continue;
+		if (!metadata_charge(bytes,len))
+			return false;
+		if (key_in(key,words,sizeof(words)/sizeof(*words))) {
+			if (len!=4)
+				return false;
+		} else if (key_in(key,longs,sizeof(longs)/sizeof(*longs))) {
+			if (len!=8)
+				return false;
+		} else {
+			unsigned i;
+			for (i=0;i<sizeof(strings)/sizeof(*strings);i++)
+				if (!strcmp(key,strings[i]))
+					break;
+			if (i==sizeof(strings)/sizeof(*strings) ||
+			    !metadata_text(v,len,i<5?caps[i]:2,caps[i]))
+				return false;
+		}
+	}
+	return off==-FDT_ERR_NOTFOUND;
+}
 static bool chosen_ok(const void *fw, int n, const void *t,
 		      struct region *initrd, const struct placement *p,
 		      bool *nokaslr, enum oneli_chosen_site *site)
 {
 	int len;
+	unsigned metadata_bytes=0;
 	const char *args=prop(fw,n,"bootargs",&len);
-	if (n<0 || !unique_props(fw,n,64) || !no_children(fw,n))
+	if (n<0 || !unique_props(fw,n,64) ||
+	    !metadata_children(fw,n,&metadata_bytes))
 		return (*site=ONELI_SITE_SHAPE, false);
-	if (!KEYS(fw,n,"bootargs","stdout-path","linux,stdout-path",
-		  "linux,initrd-start","linux,initrd-end","linux,usable-memory-range",
-		  "kaslr-seed","rng-seed","phandle","linux,phandle","name",
-		  "mmi,bootconfig"))
+	if (!metadata_root(fw,n,&metadata_bytes))
 		return (*site=ONELI_SITE_KEYS, false);
 	if (!mmi_bootconfig(fw,n,site) || !bootargs(args,len,nokaslr,site))
 		return false;
