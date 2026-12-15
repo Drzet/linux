@@ -763,7 +763,7 @@ static bool chosen_ok(const void *fw, int n, const void *t,
 	if (seed && len!=8)
 		return (*site=ONELI_SITE_KASLR, false);
 	seed=prop(fw,n,"rng-seed",&len);
-	if (seed && (len<=0 || len>256))
+	if (seed && (len<=0 || len>512))
 		return (*site=ONELI_SITE_RNG, false);
 	u64 a,b;
 	if (!number(fw,n,"linux,initrd-start",&a) ||
