@@ -395,6 +395,8 @@
  * No physical radio/firmware operation has been demonstrated.
  */
 &tlmm {
+	gpio-reserved-ranges = <28 4>, <36 4>;
+
 	oneli_radio_wlan_en: oneli-radio-wlan-en-state {
 		pins = "gpio80";
 		function = "gpio";
