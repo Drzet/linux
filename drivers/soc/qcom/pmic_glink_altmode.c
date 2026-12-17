@@ -383,8 +383,12 @@ static void pmic_glink_altmode_worker(struct work_struct *work)
 			pmic_glink_altmode_safe(altmode, alt_port);
 		} else {
 			/* A failed route must not advertise a usable DP sink. */
-			if (alt_port->orientation == TYPEC_ORIENTATION_NONE)
+			if (alt_port->orientation == TYPEC_ORIENTATION_NONE ||
+			    (alt_port->mux_ctrl != MUX_CTRL_STATE_DP4LN &&
+			     alt_port->mux_ctrl != MUX_CTRL_STATE_USB3_DP)) {
+				dev_err(altmode->dev, "invalid DP notification state\n");
 				goto fail_safe;
+			}
 			ret = pmic_glink_altmode_enable_dp(altmode, alt_port,
 							 alt_port->mode,
 							 alt_port->hpd_state,
@@ -428,8 +432,9 @@ static void pmic_glink_altmode_worker(struct work_struct *work)
 fail_safe:
 	/* Best effort: preserve the error in the log, never report HPD high. */
 	pmic_glink_altmode_safe(altmode, alt_port);
-	drm_aux_hpd_bridge_notify(&alt_port->bridge->dev,
-				  connector_status_disconnected);
+	if (alt_port->svid == USB_TYPEC_DP_SID || alt_port->hpd_connected)
+		drm_aux_hpd_bridge_notify(&alt_port->bridge->dev,
+					  connector_status_disconnected);
 	alt_port->hpd_connected = false;
 	/* ACK is receipt of a firmware notification, not route success. */
 	pmic_glink_altmode_request(altmode, ALTMODE_PAN_ACK, alt_port->index);
