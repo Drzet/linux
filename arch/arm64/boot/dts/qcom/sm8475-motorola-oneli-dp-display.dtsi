@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+/*
+ * Oneli external scanout only. Append once AFTER Boot's USB/AUX fragment.
+ * No internal panel or GPU component; leave the display IOMMU in use.
+ */
+
+&apps_rsc {
+	regulators-0 {
+		/* Schematic rev03: L1/L4 supplied by S11B, not BOB. */
+		vdd-l1-l4-supply = <&oneli_s11b>;
+
+		oneli_l1b: ldo1 {
+			regulator-name = "oneli-l1b-usb-dp-combo";
+			/* Motorola Cape QMP requests exactly 912 mV. */
+			regulator-min-microvolt = <912000>;
+			regulator-max-microvolt = <912000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+};
+
+&usb_1_qmpphy {
+	vdda-phy-supply = <&oneli_l1b>;
+	vdda-pll-supply = <&oneli_l10c>;
+	status = "okay";
+};
+
+/* Retain clock input indices. No dependency on unregistered DSI PHYs. */
+&dispcc {
+	clocks = <&rpmhcc RPMH_CXO_CLK>,
+		 <&rpmhcc RPMH_CXO_CLK_A>,
+		 <&gcc GCC_DISP_AHB_CLK>,
+		 <&sleep_clk>,
+		 <0>, <0>, /* DSI0 byte/pixel */
+		 <0>, <0>, /* DSI1 byte/pixel */
+		 <&usb_1_qmpphy QMP_USB43DP_DP_LINK_CLK>,
+		 <&usb_1_qmpphy QMP_USB43DP_DP_VCO_DIV_CLK>,
+		 <0>, <0>, <0>, <0>, <0>, <0>; /* DP1-3 */
+	status = "okay";
+};
+
+&mdss {
+	status = "okay";
+};
+
+&mdss_mdp {
+	status = "okay";
+};
+
+&mdss_dp0 {
+	status = "okay";
+};
+
+/* First-video diagnostic cap: two logical lanes support pin D and 1080p.
+ * Orientation is still dynamic via the USB-owned Type-C chain.
+ */
+&mdss_dp0_out {
+	data-lanes = <0 1>;
+};
+
+&mdss_dsi0 { status = "disabled"; };
+&mdss_dsi1 { status = "disabled"; };
+&mdss_dsi0_phy { status = "disabled"; };
+&mdss_dsi1_phy { status = "disabled"; };
+
+/* Phase two re-enables this complete GPU group, never the SMMU alone.
+ * The display uses &apps_smmu through MDSS, which is not changed here.
+ */
+&gpu { status = "disabled"; };
+&gmu { status = "disabled"; };
+&adreno_smmu { status = "disabled"; };
+&gpucc { status = "disabled"; };
