@@ -175,13 +175,16 @@ static int pmic_glink_altmode_request(struct pmic_glink_altmode *altmode, u32 cm
 	return 0;
 }
 
-static void pmic_glink_altmode_enable_dp(struct pmic_glink_altmode *altmode,
+static int pmic_glink_altmode_enable_dp(struct pmic_glink_altmode *altmode,
 					 struct pmic_glink_altmode_port *port,
 					 u8 mode, bool hpd_state,
 					 bool hpd_irq)
 {
 	struct typec_displayport_data dp_data = {};
 	int ret;
+
+	if (mode >= DP_PIN_ASSIGN_MAX)
+		return -EINVAL;
 
 	dp_data.status = DP_STATUS_ENABLED;
 	if (hpd_state)
@@ -195,8 +198,10 @@ static void pmic_glink_altmode_enable_dp(struct pmic_glink_altmode *altmode,
 	port->state.mode = TYPEC_MODAL_STATE(mode);
 
 	ret = typec_mux_set(port->typec_mux, &port->state);
-	if (ret)
+	if (ret) {
 		dev_err(altmode->dev, "failed to switch mux to DP: %d\n", ret);
+		return ret;
+	}
 
 	port->retimer_state.alt = &port->dp_alt;
 	port->retimer_state.data = &dp_data;
@@ -205,6 +210,8 @@ static void pmic_glink_altmode_enable_dp(struct pmic_glink_altmode *altmode,
 	ret = typec_retimer_set(port->typec_retimer, &port->retimer_state);
 	if (ret)
 		dev_err(altmode->dev, "failed to setup retimer to DP: %d\n", ret);
+
+	return ret;
 }
 
 static void pmic_glink_altmode_enable_tbt(struct pmic_glink_altmode *altmode,
@@ -352,8 +359,19 @@ static void pmic_glink_altmode_worker(struct work_struct *work)
 	struct pmic_glink_altmode_port *alt_port = work_to_altmode_port(work);
 	struct pmic_glink_altmode *altmode = alt_port->altmode;
 	enum drm_connector_status conn_status;
+	int ret;
 
-	typec_switch_set(alt_port->typec_switch, alt_port->orientation);
+	dev_dbg(altmode->dev,
+		"port %u orientation %u svid %#x mux %u mode %u HPD %u IRQ %u\n",
+		alt_port->index, alt_port->orientation, alt_port->svid,
+		alt_port->mux_ctrl, alt_port->mode, alt_port->hpd_state,
+		alt_port->hpd_irq);
+
+	ret = typec_switch_set(alt_port->typec_switch, alt_port->orientation);
+	if (ret) {
+		dev_err(altmode->dev, "failed to switch orientation: %d\n", ret);
+		goto fail_safe;
+	}
 
 	/*
 	 * MUX_CTRL_STATE_DP4LN/USB3_DP may only be set if SVID=DP, but we need
@@ -364,13 +382,19 @@ static void pmic_glink_altmode_worker(struct work_struct *work)
 		if (alt_port->mux_ctrl == MUX_CTRL_STATE_NO_CONN) {
 			pmic_glink_altmode_safe(altmode, alt_port);
 		} else {
-			pmic_glink_altmode_enable_dp(altmode, alt_port,
-						     alt_port->mode,
-						     alt_port->hpd_state,
-						     alt_port->hpd_irq);
+			/* A failed route must not advertise a usable DP sink. */
+			if (alt_port->orientation == TYPEC_ORIENTATION_NONE)
+				goto fail_safe;
+			ret = pmic_glink_altmode_enable_dp(altmode, alt_port,
+							 alt_port->mode,
+							 alt_port->hpd_state,
+							 alt_port->hpd_irq);
+			if (ret)
+				goto fail_safe;
 		}
 
-		if (alt_port->hpd_state)
+		if (alt_port->mux_ctrl != MUX_CTRL_STATE_NO_CONN &&
+		    alt_port->hpd_state)
 			conn_status = connector_status_connected;
 		else
 			conn_status = connector_status_disconnected;
@@ -398,6 +422,16 @@ static void pmic_glink_altmode_worker(struct work_struct *work)
 		alt_port->hpd_connected = false;
 	}
 
+	pmic_glink_altmode_request(altmode, ALTMODE_PAN_ACK, alt_port->index);
+	return;
+
+fail_safe:
+	/* Best effort: preserve the error in the log, never report HPD high. */
+	pmic_glink_altmode_safe(altmode, alt_port);
+	drm_aux_hpd_bridge_notify(&alt_port->bridge->dev,
+				  connector_status_disconnected);
+	alt_port->hpd_connected = false;
+	/* ACK is receipt of a firmware notification, not route success. */
 	pmic_glink_altmode_request(altmode, ALTMODE_PAN_ACK, alt_port->index);
 }
 
@@ -519,6 +553,9 @@ static void pmic_glink_altmode_callback(const void *data, size_t len, void *priv
 	const struct pmic_glink_hdr *hdr = data;
 	u16 opcode;
 	u16 svid;
+
+	if (len < sizeof(*hdr))
+		return;
 
 	opcode = le32_to_cpu(hdr->opcode) & 0xff;
 	svid = le32_to_cpu(hdr->opcode) >> 16;
