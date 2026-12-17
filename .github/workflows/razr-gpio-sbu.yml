@@ -7,7 +7,7 @@ on:
       - 'drivers/usb/typec/mux/gpio-sbu-mux.c'
       - 'Documentation/devicetree/bindings/usb/gpio-sbu-mux.yaml'
       - 'scripts/razr/test-gpio-sbu-*.py'
-      - '.github/workflows/oneli-dp-aux.yml'
+      - '.github/workflows/razr-gpio-sbu.yml'
   workflow_dispatch:
 
 permissions:
