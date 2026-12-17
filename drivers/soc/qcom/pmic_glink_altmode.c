@@ -397,7 +397,9 @@ static void pmic_glink_altmode_worker(struct work_struct *work)
 				goto fail_safe;
 		}
 
-		if (alt_port->mux_ctrl != MUX_CTRL_STATE_NO_CONN &&
+		/* Legacy 0x13 messages do not populate mux_ctrl. */
+		if ((alt_port->mux_ctrl != MUX_CTRL_STATE_NO_CONN ||
+		     altmode->owner_id == PMIC_GLINK_OWNER_USBC) &&
 		    alt_port->hpd_state)
 			conn_status = connector_status_connected;
 		else
