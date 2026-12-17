@@ -595,7 +595,11 @@ static int ps5169_probe(struct i2c_client *client)
 	}
 
 	if (ps5169->enable_gpio) {
-		gpiod_set_value_cansleep(ps5169->enable_gpio, 1);
+		ret = gpiod_set_value_cansleep(ps5169->enable_gpio, 1);
+		if (ret) {
+			dev_err(dev, "Failed to assert enable GPIO: %d\n", ret);
+			goto vcc_disable;
+		}
 		msleep(10);
 	} else {
 		/* Original upstream reset sequence, for reset-gpios boards only. */
@@ -726,9 +730,12 @@ switch_unregister:
 	typec_switch_unregister(ps5169->sw);
 
 vcc_disable:
-	if (ps5169->enable_gpio)
-		gpiod_set_value_cansleep(ps5169->enable_gpio, 0);
-	regulator_bulk_disable(ARRAY_SIZE(ps5169->supplies), ps5169->supplies);
+	/* Probe is ending; preserve its errno and log best-effort cleanup. */
+	if (ps5169->enable_gpio &&
+	    gpiod_set_value_cansleep(ps5169->enable_gpio, 0))
+		dev_err(dev, "Failed to deassert enable GPIO during probe cleanup\n");
+	if (regulator_bulk_disable(ARRAY_SIZE(ps5169->supplies), ps5169->supplies))
+		dev_err(dev, "Failed to disable supplies during probe cleanup\n");
 
 mux_put:
 	typec_mux_put(ps5169->typec_mux);
@@ -745,9 +752,11 @@ static void ps5169_remove(struct i2c_client *client)
 	typec_retimer_unregister(ps5169->retimer);
 	typec_switch_unregister(ps5169->sw);
 
-	if (ps5169->enable_gpio)
-		gpiod_set_value_cansleep(ps5169->enable_gpio, 0);
-	regulator_bulk_disable(ARRAY_SIZE(ps5169->supplies), ps5169->supplies);
+	if (ps5169->enable_gpio &&
+	    gpiod_set_value_cansleep(ps5169->enable_gpio, 0))
+		dev_err(&client->dev, "Failed to deassert enable GPIO during remove\n");
+	if (regulator_bulk_disable(ARRAY_SIZE(ps5169->supplies), ps5169->supplies))
+		dev_err(&client->dev, "Failed to disable supplies during remove\n");
 
 	typec_mux_put(ps5169->typec_mux);
 	typec_switch_put(ps5169->typec_switch);
