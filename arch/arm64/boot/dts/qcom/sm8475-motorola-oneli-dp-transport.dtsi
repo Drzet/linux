@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Boot-owned transport staging: USB producer 887d16d2 and AUX producer
+ * 42776682. Not included by the board pending the Display contract and
+ * a compiled combined-DTB test. Both producer fragments remain immutable.
+ * QMP output/DP status and supplies belong to the Display integration.
+ */
+
+/* Oneli DP USB fragment, applied once after the frozen board DTS.
+ * Boot owns actual board integration; Display owns QMP supplies/status.
+ * HS-only DWC3 with UTMI PIPE clock, including during DP C/D/E.
+ * Preserve existing PM8350C GPIO7 reset and its state.
+ */
+&{/pmic-glink} {
+	status = "okay";
+
+	connector@0 {
+		ports {
+			port@0 {
+				usb_hs_connector: endpoint {
+					remote-endpoint = <&usb_1_dwc3_hs>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				oneli_dp_usb_ss: endpoint {
+					remote-endpoint = <&oneli_ps5169_out>;
+				};
+			};
+		};
+	};
+};
+
+&usb_1 {
+	/delete-property/ dr_mode;
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
+	maximum-speed = "high-speed";
+	qcom,select-utmi-as-pipe-clk;
+	phys = <&usb_1_hsphy>;
+	phy-names = "usb2-phy";
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		/delete-node/ port@1;
+
+		port@0 {
+			reg = <0>;
+			usb_1_dwc3_hs: endpoint {
+				remote-endpoint = <&usb_hs_connector>;
+			};
+		};
+	};
+};
+
+&remoteproc_adsp {
+	firmware-name = "adsp.mdt";
+	status = "okay";
+};
+
+&apps_rsc {
+	regulators-1 {
+		/* S1C parent is already present in the pinned board. */
+		oneli_l8c: ldo8 {
+			regulator-name = "oneli-l8c-ps5169-vio";
+			/* Stock initial 1.8 V within the 1.8--2.0 V envelope. */
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+	};
+};
+
+&qupv3_id_2 {
+	status = "okay";
+};
+
+&gpi_dma2 {
+	status = "okay";
+};
+
+&i2c18 {
+	status = "okay";
+
+	oneli_ps5169: retimer@30 {
+		compatible = "motorola,oneli-ps5169", "parade,ps5169";
+		reg = <0x30>;
+		vcc-supply = <&oneli_s10b>;
+		vio-supply = <&oneli_l8c>;
+		enable-gpios = <&tlmm 19 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&oneli_ps5169_enable>;
+		orientation-switch;
+		retimer-switch;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			port@0 {
+				reg = <0>;
+				oneli_ps5169_out: endpoint {
+					remote-endpoint = <&oneli_dp_usb_ss>;
+				};
+			};
+			port@1 {
+				reg = <1>;
+				oneli_ps5169_in: endpoint {
+					remote-endpoint = <&usb_1_qmpphy_out>;
+				};
+			};
+		};
+	};
+};
+
+&tlmm {
+	oneli_ps5169_enable: ps5169-enable-state {
+		pins = "gpio19";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+&usb_1_qmpphy_out {
+	remote-endpoint = <&oneli_ps5169_in>;
+};
+
+/*
+ * oneli DisplayPort AUX-only contract, for Boot-owned DTS integration.
+ * NOT a complete USB-C graph and NOT incorporated into shared DTS.
+ *
+ * Required input: oneli_l2b PM8350 L2B from accepted Power contract;
+ * PMIC GLINK connector@0 and its port@0 supplied by USB/Boot.
+ * [INFERRED] Installed board is populated with U4500 WAS7227Q.
+ * Exact GPIO2/71 identities and functions originate in oneli schematic
+ * and Motorola vendor DT; logical active polarities are source-backed.
+ */
+/ {
+    oneli_sbu_mux: sbu-mux {
+        compatible = "willsemi,was7227q", "gpio-sbu-mux";
+        // Physical OE_N GPIO2: HIGH disconnect; LOW connects AUX.
+        enable-gpios = <&tlmm 2 GPIO_ACTIVE_LOW>;
+        // Physical SEL GPIO71: high reverses the SBU pairing.
+        select-gpios = <&tlmm 71 GPIO_ACTIVE_HIGH>;
+        vcc-supply = <&oneli_l2b>;
+        mode-switch;
+        orientation-switch;
+
+        port {
+            oneli_sbu_in: endpoint {
+                remote-endpoint = <&oneli_connector_sbu>;
+            };
+        };
+    };
+};
+
+&{/pmic-glink/connector@0} {
+    ports {
+        port@2 {
+            reg = <2>;
+            oneli_connector_sbu: endpoint {
+                remote-endpoint = <&oneli_sbu_in>;
+            };
+        };
+    };
+};
