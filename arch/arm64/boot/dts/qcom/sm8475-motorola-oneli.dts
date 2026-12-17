@@ -596,3 +596,7 @@
 		flash-max-timeout-us = <100000>;
 	};
 };
+
+/* External scanout profile: transport must precede Display. */
+#include "sm8475-motorola-oneli-dp-transport.dtsi"
+#include "sm8475-motorola-oneli-dp-display.dtsi"
