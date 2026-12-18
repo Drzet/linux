@@ -1404,11 +1404,15 @@ static void dpu_encoder_virt_atomic_disable(struct drm_encoder *drm_enc,
 
 	mutex_lock(&dpu_enc->enc_lock);
 	dpu_enc->enabled = false;
+	DPU_DEBUG_ENC(dpu_enc, "oneli-dp disable begin frame_timeout=%d\n",
+		      atomic_read(&dpu_enc->frame_done_timeout_ms));
 
 	trace_dpu_enc_disable(DRMID(drm_enc));
 
 	/* wait for idle */
 	dpu_encoder_wait_for_tx_complete(drm_enc);
+	DPU_DEBUG_ENC(dpu_enc, "oneli-dp disable tx-wait complete frame_timeout=%d\n",
+		      atomic_read(&dpu_enc->frame_done_timeout_ms));
 
 	dpu_encoder_resource_control(drm_enc, DPU_ENC_RC_EVENT_PRE_STOP);
 
@@ -1430,7 +1434,8 @@ static void dpu_encoder_virt_atomic_disable(struct drm_encoder *drm_enc,
 
 	dpu_enc->connector = NULL;
 
-	DPU_DEBUG_ENC(dpu_enc, "encoder disabled\n");
+	DPU_DEBUG_ENC(dpu_enc, "oneli-dp disable end frame_timeout=%d\n",
+		      atomic_read(&dpu_enc->frame_done_timeout_ms));
 
 	mutex_unlock(&dpu_enc->enc_lock);
 }

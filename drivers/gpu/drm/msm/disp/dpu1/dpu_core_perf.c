@@ -399,6 +399,8 @@ int dpu_core_perf_crtc_update(struct drm_crtc *crtc,
 			return 0;
 
 		clk_rate = min(clk_rate, kms->perf.max_core_clk_rate);
+		DRM_DEBUG_ATOMIC("oneli-dp core vote old=%llu request=%llu max=%llu\n",
+				 kms->perf.core_clk_rate, clk_rate, kms->perf.max_core_clk_rate);
 		ret = dev_pm_opp_set_rate(&kms->pdev->dev, clk_rate);
 		if (ret) {
 			DPU_ERROR("failed to set core clock rate %llu\n", clk_rate);
@@ -406,7 +408,7 @@ int dpu_core_perf_crtc_update(struct drm_crtc *crtc,
 		}
 
 		kms->perf.core_clk_rate = clk_rate;
-		DRM_DEBUG_ATOMIC("update clk rate = %lld HZ\n", clk_rate);
+		DRM_DEBUG_ATOMIC("oneli-dp core vote accepted=%llu Hz\n", clk_rate);
 	}
 	return 0;
 }
