@@ -176,7 +176,10 @@ static void __dwc3_set_mode(struct work_struct *work)
 	desired_dr_role = dwc->desired_dr_role;
 	spin_unlock_irqrestore(&dwc->lock, flags);
 
-	pm_runtime_get_sync(dwc->dev);
+	dev_dbg(dwc->dev, "oneli-ucsi dwc3-work desired=%u current=%u\n",
+		desired_dr_role, dwc->current_dr_role);
+	ret = pm_runtime_get_sync(dwc->dev);
+	dev_dbg(dwc->dev, "oneli-ucsi dwc3-runtime ret=%d\n", ret);
 
 	if (dwc->current_dr_role == DWC3_GCTL_PRTCAP_OTG)
 		dwc3_otg_update(dwc, 0);
@@ -242,6 +245,7 @@ static void __dwc3_set_mode(struct work_struct *work)
 	switch (desired_dr_role) {
 	case DWC3_GCTL_PRTCAP_HOST:
 		ret = dwc3_host_init(dwc);
+		dev_dbg(dwc->dev, "oneli-ucsi dwc3-host-init ret=%d\n", ret);
 		if (ret) {
 			dev_err(dwc->dev, "failed to initialize host\n");
 		} else {
@@ -271,6 +275,7 @@ static void __dwc3_set_mode(struct work_struct *work)
 		phy_set_mode(dwc->usb3_generic_phy[0], PHY_MODE_USB_DEVICE);
 
 		ret = dwc3_gadget_init(dwc);
+		dev_dbg(dwc->dev, "oneli-ucsi dwc3-gadget-init ret=%d\n", ret);
 		if (ret)
 			dev_err(dwc->dev, "failed to initialize peripheral\n");
 		break;
@@ -283,6 +288,8 @@ static void __dwc3_set_mode(struct work_struct *work)
 	}
 
 out:
+	dev_dbg(dwc->dev, "oneli-ucsi dwc3-work-end desired=%u current=%u\n",
+		desired_dr_role, dwc->current_dr_role);
 	pm_runtime_put_autosuspend(dwc->dev);
 	mutex_unlock(&dwc->mutex);
 }
@@ -290,15 +297,19 @@ out:
 void dwc3_set_mode(struct dwc3 *dwc, u32 mode)
 {
 	unsigned long flags;
+	bool queued;
 
-	if (dwc->dr_mode != USB_DR_MODE_OTG)
+	if (dwc->dr_mode != USB_DR_MODE_OTG) {
+		dev_dbg(dwc->dev, "oneli-ucsi dwc3-not-otg mode=%u\n", mode);
 		return;
+	}
 
 	spin_lock_irqsave(&dwc->lock, flags);
 	dwc->desired_dr_role = mode;
 	spin_unlock_irqrestore(&dwc->lock, flags);
 
-	queue_work(system_freezable_wq, &dwc->drd_work);
+	queued = queue_work(system_freezable_wq, &dwc->drd_work);
+	dev_dbg(dwc->dev, "oneli-ucsi dwc3-queue mode=%u queued=%d\n", mode, queued);
 }
 
 u32 dwc3_core_fifo_space(struct dwc3_ep *dep, u8 type)
