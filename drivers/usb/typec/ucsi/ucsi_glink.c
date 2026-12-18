@@ -126,7 +126,14 @@ static int pmic_glink_ucsi_read_version(struct ucsi *ucsi, u16 *version)
 
 static int pmic_glink_ucsi_read_cci(struct ucsi *ucsi, u32 *cci)
 {
-	return pmic_glink_ucsi_read(ucsi, UCSI_CCI, cci, sizeof(*cci));
+	struct pmic_glink_ucsi *glink = ucsi_get_drvdata(ucsi);
+	int ret;
+
+	ret = pmic_glink_ucsi_read(ucsi, UCSI_CCI, cci, sizeof(*cci));
+	if (!ret)
+		dev_dbg(glink->dev, "oneli-ucsi cci-read cci=%08x\n", *cci);
+
+	return ret;
 }
 
 static int pmic_glink_ucsi_read_message_in(struct ucsi *ucsi, void *val, size_t val_len)
@@ -187,7 +194,9 @@ static int pmic_glink_ucsi_async_control(struct ucsi *__ucsi, u64 command)
 	int ret;
 
 	mutex_lock(&ucsi->lock);
+	dev_dbg(ucsi->dev, "oneli-ucsi control-start cmd=%016llx\n", command);
 	ret = pmic_glink_ucsi_locked_write(ucsi, UCSI_CONTROL, &command, sizeof(command));
+	dev_dbg(ucsi->dev, "oneli-ucsi control-end cmd=%016llx ret=%d\n", command, ret);
 	mutex_unlock(&ucsi->lock);
 
 	return ret;
@@ -207,10 +216,12 @@ static void pmic_glink_ucsi_update_connector(struct ucsi_connector *con)
 static void pmic_glink_ucsi_connector_status(struct ucsi_connector *con)
 {
 	struct pmic_glink_ucsi *ucsi = ucsi_get_drvdata(con->ucsi);
-	int orientation;
+	int orientation, ret;
 
 	if (!UCSI_CONSTAT(con, CONNECTED)) {
-		typec_set_orientation(con->port, TYPEC_ORIENTATION_NONE);
+		ret = typec_set_orientation(con->port, TYPEC_ORIENTATION_NONE);
+		dev_dbg(ucsi->dev, "oneli-ucsi orientation port=%u attached=0 ret=%d\n",
+			con->num, ret);
 		return;
 	}
 
@@ -220,10 +231,15 @@ static void pmic_glink_ucsi_connector_status(struct ucsi_connector *con)
 
 	orientation = gpiod_get_value(ucsi->port_orientation[con->num - 1]);
 	if (orientation >= 0) {
-		typec_set_orientation(con->port,
-				      orientation ?
-				      TYPEC_ORIENTATION_REVERSE :
-				      TYPEC_ORIENTATION_NORMAL);
+		ret = typec_set_orientation(con->port,
+					    orientation ?
+					    TYPEC_ORIENTATION_REVERSE :
+					    TYPEC_ORIENTATION_NORMAL);
+		dev_dbg(ucsi->dev, "oneli-ucsi orientation port=%u gpio=%d ret=%d\n",
+			con->num, orientation, ret);
+	} else {
+		dev_dbg(ucsi->dev, "oneli-ucsi orientation port=%u gpio-error=%d\n",
+			con->num, orientation);
 	}
 }
 
@@ -301,12 +317,14 @@ static void pmic_glink_ucsi_notify(struct work_struct *work)
 	u32 cci;
 	int ret;
 
+	dev_dbg(ucsi->dev, "oneli-ucsi notify-start\n");
 	ret = pmic_glink_ucsi_read(ucsi->ucsi, UCSI_CCI, &cci, sizeof(cci));
 	if (ret) {
 		dev_err(ucsi->dev, "failed to read CCI on notification\n");
 		return;
 	}
 
+	dev_dbg(ucsi->dev, "oneli-ucsi notify-cci cci=%08x\n", cci);
 	ucsi_notify_common(ucsi->ucsi, cci);
 }
 
@@ -320,6 +338,8 @@ static void pmic_glink_ucsi_register(struct work_struct *work)
 	pd_running = ucsi->pd_running;
 	spin_unlock_irqrestore(&ucsi->state_lock, flags);
 
+	dev_dbg(ucsi->dev, "oneli-ucsi register-work pd=%d registered=%d\n",
+		pd_running, ucsi->ucsi_registered);
 	if (!ucsi->ucsi_registered && pd_running) {
 		ucsi_register(ucsi->ucsi);
 		ucsi->ucsi_registered = true;
@@ -333,6 +353,8 @@ static void pmic_glink_ucsi_callback(const void *data, size_t len, void *priv)
 {
 	struct pmic_glink_ucsi *ucsi = priv;
 	const struct pmic_glink_hdr *hdr = data;
+	const struct ucsi_notify_ind_msg *ind = data;
+	bool queued;
 
 	switch (le32_to_cpu(hdr->opcode)) {
 	case UC_UCSI_READ_BUF_REQ:
@@ -342,7 +364,16 @@ static void pmic_glink_ucsi_callback(const void *data, size_t len, void *priv)
 		pmic_glink_ucsi_write_ack(ucsi, data, len);
 		break;
 	case UC_UCSI_USBC_NOTIFY_IND:
-		schedule_work(&ucsi->notify_work);
+		/* OEM PPM treats notification as CCI; compare it with the read. */
+		if (len == sizeof(*ind))
+			dev_dbg(ucsi->dev,
+				"oneli-ucsi notify-rx len=%zu raw=%08x receiver=%08x\n",
+				len, le32_to_cpu((__force __le32)ind->notification),
+				le32_to_cpu((__force __le32)ind->receiver));
+		else
+			dev_dbg(ucsi->dev, "oneli-ucsi notify-rx len=%zu raw=unavailable\n", len);
+		queued = schedule_work(&ucsi->notify_work);
+		dev_dbg(ucsi->dev, "oneli-ucsi notify-queue queued=%d\n", queued);
 		break;
 	}
 }
@@ -355,6 +386,7 @@ static void pmic_glink_ucsi_pdr_notify(void *priv, int state)
 	spin_lock_irqsave(&ucsi->state_lock, flags);
 	ucsi->pd_running = (state == SERVREG_SERVICE_STATE_UP);
 	spin_unlock_irqrestore(&ucsi->state_lock, flags);
+	dev_dbg(ucsi->dev, "oneli-ucsi pdr state=%d\n", state);
 	schedule_work(&ucsi->register_work);
 }
 
