@@ -601,6 +601,8 @@ static void dpu_encoder_phys_vid_disable(struct dpu_encoder_phys *phys_enc)
 		return;
 	}
 
+	DPU_DEBUG("oneli-dp vid-disable begin enc=%u pending=%d\n",
+		  DRMID(phys_enc->parent), atomic_read(&phys_enc->pending_kickoff_cnt));
 	spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
 	phys_enc->hw_intf->ops.enable_timing(phys_enc->hw_intf, 0);
 	if (dpu_encoder_phys_vid_is_master(phys_enc))
@@ -632,6 +634,9 @@ static void dpu_encoder_phys_vid_disable(struct dpu_encoder_phys *phys_enc)
 	 * Wait for a vsync if timing en status is on after timing engine
 	 * is disabled.
 	 */
+	DPU_DEBUG("oneli-dp vid-disable latch enc=%u timing=%d pending=%d\n",
+		  DRMID(phys_enc->parent), intf_status.is_en,
+		  atomic_read(&phys_enc->pending_kickoff_cnt));
 	if (intf_status.is_en && dpu_encoder_phys_vid_is_master(phys_enc)) {
 		spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
 		dpu_encoder_phys_inc_pending(phys_enc);
@@ -647,6 +652,8 @@ static void dpu_encoder_phys_vid_disable(struct dpu_encoder_phys *phys_enc)
 
 	dpu_encoder_helper_phys_cleanup(phys_enc);
 	phys_enc->enable_state = DPU_ENC_DISABLED;
+	DPU_DEBUG("oneli-dp vid-disable end enc=%u pending=%d\n",
+		  DRMID(phys_enc->parent), atomic_read(&phys_enc->pending_kickoff_cnt));
 }
 
 static void dpu_encoder_phys_vid_handle_post_kickoff(
