@@ -1,0 +1,80 @@
+name: Oneli DP isolated A730 acceleration candidate
+on:
+  push:
+    branches: [razr/oneli-dp-gpu]
+    paths:
+      - 'drivers/gpu/drm/msm/adreno/a6xx_catalog.c'
+      - 'drivers/gpu/drm/msm/adreno/a6xx_gmu.c'
+      - '.github/workflows/oneli-dp-gpu.yml'
+  workflow_dispatch:
+concurrency:
+  group: dp-gpu-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  gpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      ARCH: arm64
+      CROSS_COMPILE: aarch64-linux-gnu-
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Pin exact implementation and verify fallback
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence bundle
+          git rev-parse HEAD | tee evidence/source-sha.txt
+          grep -Fq 'ADRENO_CHIP_IDS(0x07030001, 0x07030002)' drivers/gpu/drm/msm/adreno/a6xx_catalog.c
+          grep -Fq 'ret = a6xx_gmu_pwrlevels_probe(gmu)' drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+          grep -Fq 'status = "disabled";' arch/arm64/boot/dts/qcom/sm8475.dtsi
+          grep -Fq 'CONFIG_DRM_MSM' drivers/gpu/drm/msm/Kconfig
+          git diff ace8dc04c05158935aa8ee2071760acdface9289 --name-only | tee evidence/changed-files.txt
+          if grep -E '^(arch/arm64/boot/dts/|drivers/gpu/drm/msm/disp/|drivers/usb/)' evidence/changed-files.txt; then exit 1; fi
+      - name: Install ARM64 compilation and packaging prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu make bc bison flex libssl-dev libelf-dev dwarves rsync kmod file zstd
+      - name: Configure and compile exact GPU objects first
+        shell: bash
+        run: |
+          set -euo pipefail
+          make O=out defconfig > evidence/configure.log 2>&1
+          scripts/config --file out/.config -e DRM -e DRM_MSM
+          make O=out olddefconfig >> evidence/configure.log 2>&1
+          grep -Fx CONFIG_DRM_MSM=y out/.config
+          cp out/.config bundle/kernel.config
+          make O=out -j4 drivers/gpu/drm/msm/adreno/a6xx_catalog.o drivers/gpu/drm/msm/adreno/a6xx_gmu.o > evidence/gpu-objects.log 2>&1 || { cat evidence/gpu-objects.log; exit 1; }
+          aarch64-linux-gnu-readelf -h out/drivers/gpu/drm/msm/adreno/a6xx_catalog.o | grep -q AArch64
+          aarch64-linux-gnu-readelf -h out/drivers/gpu/drm/msm/adreno/a6xx_gmu.o | grep -q AArch64
+          sha256sum out/drivers/gpu/drm/msm/adreno/a6xx_catalog.o out/drivers/gpu/drm/msm/adreno/a6xx_gmu.o | tee evidence/gpu-objects.sha256
+      - name: Build integrated Image modules and verify module provider closure
+        shell: bash
+        run: |
+          set -euo pipefail
+          make O=out -j4 Image modules > evidence/arm64-build.log 2>&1 || { tail -n 100 evidence/arm64-build.log; exit 1; }
+          test -s out/arch/arm64/boot/Image
+          test -s out/Module.symvers
+          test -s out/vmlinux
+          make O=out -s kernelrelease | tee bundle/kernel.release
+          cp out/arch/arm64/boot/Image bundle/Image
+          sha256sum bundle/Image bundle/kernel.config out/Module.symvers > evidence/kernel-sha256.txt
+          make O=out -j4 INSTALL_MOD_PATH="$PWD/staged" INSTALL_MOD_STRIP=1 modules_install > evidence/install.log 2>&1
+          find staged/lib/modules -name '*.ko*' | sort | tee evidence/module-list.txt
+          (cd staged && find lib/modules -type f -name '*.ko*' -print0 | sort -z | xargs -0 -r sha256sum) > evidence/modules.sha256
+          tar -I 'zstd -T0 -6' -cf bundle/modules.tar.zst -C staged lib/modules
+          sha256sum bundle/* > evidence/bundle.sha256
+      - name: Upload exact candidate and evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: oneli-dp-gpu-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            evidence/
+            bundle/
+          retention-days: 30
+          if-no-files-found: warn
