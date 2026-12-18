@@ -663,3 +663,14 @@
 	firmware-name = "slpi.mdt";
 	status = "okay";
 };
+
+/*
+ * MSIs routed to the GIC ITS (msi-map) never arrive on oneli: with ath11k the
+ * WCN6855 PBL completes the BHI download (BHI_STATUS success, EE=SBL) but the
+ * host sees zero interrupts and MHI times out. Use the DWC controller's own
+ * MSI block (msi0..msi7, already described) instead.
+ */
+&pcie0 {
+	/delete-property/ msi-map;
+	/delete-property/ msi-map-mask;
+};
