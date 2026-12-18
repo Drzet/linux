@@ -609,3 +609,28 @@
 /* External scanout profile: transport must precede Display. */
 #include "sm8475-motorola-oneli-dp-transport.dtsi"
 #include "sm8475-motorola-oneli-dp-display.dtsi"
+
+/*
+ * Experimental GPU enable (GPU1 fragment oneli-gpu-enable.dtsi). GPUCC,
+ * GPU SMMU, GMU and GPU must be enabled together. The signed zap shader is
+ * the stock split image on modem_a (found via firmware_class.path).
+ */
+&gpucc {
+	status = "okay";
+};
+
+&adreno_smmu {
+	status = "okay";
+};
+
+&gmu {
+	status = "okay";
+};
+
+&gpu {
+	status = "okay";
+};
+
+&gpu_zap_shader {
+	firmware-name = "a730_zap.mdt";
+};
