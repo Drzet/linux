@@ -24,6 +24,11 @@
 
 #define FW_BUILD_ID_MASK "QC_IMAGE_VERSION_STRING="
 
+static int ath11k_nm_modem_override = -1;
+module_param_named(nm_modem, ath11k_nm_modem_override, int, 0644);
+MODULE_PARM_DESC(nm_modem,
+		 "Override the host-cap nm_modem bits (-1 = driver default; 0 = Qualcomm SoC host, external sleep clock)");
+
 bool ath11k_cold_boot_cal = 1;
 EXPORT_SYMBOL(ath11k_cold_boot_cal);
 module_param_named(cold_boot_cal, ath11k_cold_boot_cal, bool, 0644);
@@ -1757,6 +1762,12 @@ int ath11k_qmi_host_cap_send(struct ath11k_base *ab)
 		req.nm_modem |= PLATFORM_CAP_PCIE_GLOBAL_RESET;
 
 	req.nm_modem |= PLATFORM_CAP_PCIE_PME_D3COLD;
+
+	if (ath11k_nm_modem_override >= 0) {
+		req.nm_modem_valid = 1;
+		req.nm_modem = ath11k_nm_modem_override;
+	}
+	ath11k_dbg(ab, ATH11K_DBG_QMI, "host cap nm_modem 0x%x\n", req.nm_modem);
 
 	ath11k_dbg(ab, ATH11K_DBG_QMI, "host cap request\n");
 
