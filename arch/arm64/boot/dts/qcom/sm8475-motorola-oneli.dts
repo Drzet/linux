@@ -171,19 +171,18 @@
 
 		oneli_l7b: ldo7 {
 			regulator-name = "oneli-l7b-ufs-vcc";
-			regulator-min-microvolt = <2400000>;
-			regulator-max-microvolt = <3544000>;
-			/* Not needed by radio. Prevent registering and voting on
-			 * this UFS-only rail when the common provider starts. */
-			status = "disabled";
+			/* UFS 3.1 VCC. Stock range 2.4-3.544 V; SM8450 HDK/QRD use 2.504 V. */
+			regulator-min-microvolt = <2504000>;
+			regulator-max-microvolt = <2504000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		oneli_l9b: ldo9 {
 			regulator-name = "oneli-l9b-ufs-vccq";
+			/* UFS VCCQ. Stock range 1.2-1.304 V; HDK/QRD use 1.2 V. */
 			regulator-min-microvolt = <1200000>;
-			regulator-max-microvolt = <1304000>;
-			/* UFS host is disabled. Leave this unrelated output unregistered. */
-			status = "disabled";
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 	};
 
@@ -248,15 +247,25 @@
 	};
 };
 
-/* UFS consumers remain disabled despite enabling shared providers. */
+/*
+ * UFS, values from the stock tree (reset GPIO 210 active-low, VCC 1.1 A,
+ * VCCQ 1.2 A, 2 lanes) which match the SM8450 HDK. Host driver (ufs_qcom)
+ * and PHY are modules: nothing probes until they are loaded by hand.
+ */
 &ufs_mem_hc {
+	reset-gpios = <&tlmm 210 GPIO_ACTIVE_LOW>;
 	vcc-supply = <&oneli_l7b>;
+	vcc-max-microamp = <1100000>;
 	vccq-supply = <&oneli_l9b>;
+	vccq-max-microamp = <1200000>;
+	vdd-hba-supply = <&oneli_l9b>;
+	status = "okay";
 };
 
 &ufs_mem_phy {
 	vdda-phy-supply = <&oneli_l5b>;
 	vdda-pll-supply = <&oneli_l10c>;
+	status = "okay";
 };
 
 /*
