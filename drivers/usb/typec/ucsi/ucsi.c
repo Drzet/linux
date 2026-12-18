@@ -1352,6 +1352,15 @@ static void ucsi_partner_change(struct ucsi_connector *con)
 	enum usb_role u_role = USB_ROLE_NONE;
 	int ret;
 
+	/*
+	 * Connected but the PPM has not reported the partner type yet (seen on
+	 * the Qualcomm ADSP PPM right after init and on re-attach). Mapping that
+	 * to USB_ROLE_NONE tears down a working gadget; keep the current role
+	 * until a PARTNER_CHANGE carries the real type.
+	 */
+	if (UCSI_CONSTAT(con, CONNECTED) && !UCSI_CONSTAT(con, PARTNER_TYPE))
+		return;
+
 	switch (UCSI_CONSTAT(con, PARTNER_TYPE)) {
 	case UCSI_CONSTAT_PARTNER_TYPE_UFP:
 	case UCSI_CONSTAT_PARTNER_TYPE_CABLE_AND_UFP:
@@ -1518,6 +1527,20 @@ static void ucsi_handle_connector_change(struct work_struct *work)
 		/* Complete pending power role swap */
 		if (!completion_done(&con->complete))
 			complete(&con->complete);
+	}
+
+	/*
+	 * Some PPMs (Qualcomm ADSP over PMIC GLINK) report a new connection
+	 * without CONNECT_CHANGE once the previous disconnect has been
+	 * acknowledged. Without a registered partner every later PARTNER_CHANGE
+	 * is ignored and the data role never follows. Treat "connected, no
+	 * partner" as a connect.
+	 */
+	if (UCSI_CONSTAT(con, CONNECTED) && !con->partner &&
+	    !(change & UCSI_CONSTAT_CONNECT_CHANGE)) {
+		dev_dbg(ucsi->dev, "con%d: connected without CONNECT_CHANGE, treating as connect\n",
+			con->num);
+		change |= UCSI_CONSTAT_CONNECT_CHANGE;
 	}
 
 	if (change & UCSI_CONSTAT_CONNECT_CHANGE) {
@@ -2004,15 +2027,25 @@ static int ucsi_register_port(struct ucsi *ucsi, struct ucsi_connector *con)
 	if (!(UCSI_CONSTAT(con, PARTNER_FLAG_USB)))
 		u_role = USB_ROLE_NONE;
 
-	dev_dbg(con->ucsi->dev, "oneli-ucsi role-request port=%u role=%d switch=%d\n",
-		con->num, u_role, !IS_ERR_OR_NULL(con->usb_role_sw));
-	ret = usb_role_switch_set_role(con->usb_role_sw, u_role);
-	dev_dbg(con->ucsi->dev, "oneli-ucsi role-result port=%u role=%d ret=%d\n",
-		con->num, u_role, ret);
-	if (ret) {
-		dev_err(ucsi->dev, "con:%d: failed to set usb role:%d\n",
-			con->num, u_role);
-		ret = 0;
+	/*
+	 * Same as ucsi_partner_change(): a connected partner of unknown type
+	 * (Qualcomm ADSP PPM at init) must not override the controller's
+	 * current role; the later PARTNER_CHANGE sets it.
+	 */
+	if (UCSI_CONSTAT(con, CONNECTED) && !UCSI_CONSTAT(con, PARTNER_TYPE)) {
+		dev_dbg(ucsi->dev, "con%d: partner type unknown at init, keeping USB role\n",
+			con->num);
+	} else {
+		dev_dbg(con->ucsi->dev, "oneli-ucsi role-request port=%u role=%d switch=%d\n",
+			con->num, u_role, !IS_ERR_OR_NULL(con->usb_role_sw));
+		ret = usb_role_switch_set_role(con->usb_role_sw, u_role);
+		dev_dbg(con->ucsi->dev, "oneli-ucsi role-result port=%u role=%d ret=%d\n",
+			con->num, u_role, ret);
+		if (ret) {
+			dev_err(ucsi->dev, "con:%d: failed to set usb role:%d\n",
+				con->num, u_role);
+			ret = 0;
+		}
 	}
 
 	if (con->partner && UCSI_CONSTAT(con, PWR_OPMODE) == UCSI_CONSTAT_PWR_OPMODE_PD) {
