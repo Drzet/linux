@@ -634,3 +634,19 @@
 &gpu_zap_shader {
 	firmware-name = "a730_zap.mdt";
 };
+
+/*
+ * CDSP and SLPI on the stock split firmware (found via firmware_class.path).
+ * ADSP is enabled in sm8475-motorola-oneli-dp-transport.dtsi. Carve-outs match
+ * stock (SLPI 0x88000000/25M, CDSP 0x89900000/32M). Modem stays off (RMTFS
+ * carve-out unknown).
+ */
+&remoteproc_cdsp {
+	firmware-name = "cdsp.mdt";
+	status = "okay";
+};
+
+&remoteproc_slpi {
+	firmware-name = "slpi.mdt";
+	status = "okay";
+};
