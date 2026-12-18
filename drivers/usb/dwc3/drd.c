@@ -468,6 +468,7 @@ static int dwc3_usb_role_switch_set(struct usb_role_switch *sw,
 		break;
 	}
 
+	dev_dbg(dwc->dev, "oneli-ucsi dwc3-role role=%d mode=%u\n", role, mode);
 	dwc3_pre_set_role(dwc, role);
 	dwc3_set_mode(dwc, mode);
 	return 0;
