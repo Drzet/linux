@@ -1,7 +1,7 @@
 name: Oneli DP isolated A730 acceleration candidate
 on:
   push:
-    branches: [razr/oneli-dp-gpu]
+    branches: [razr/oneli-dp-gpu-v2]
     paths:
       - 'drivers/gpu/drm/msm/adreno/a6xx_catalog.c'
       - 'drivers/gpu/drm/msm/adreno/a6xx_gmu.c'
@@ -33,7 +33,7 @@ jobs:
           grep -Fq 'ret = a6xx_gmu_pwrlevels_probe(gmu)' drivers/gpu/drm/msm/adreno/a6xx_gmu.c
           grep -Fq 'status = "disabled";' arch/arm64/boot/dts/qcom/sm8475.dtsi
           grep -Fq 'CONFIG_DRM_MSM' drivers/gpu/drm/msm/Kconfig
-          git diff ace8dc04c05158935aa8ee2071760acdface9289 --name-only | tee evidence/changed-files.txt
+          git diff 6ae444199945eae07c5e3dccec9b9e6ed33e8dd1 --name-only | tee evidence/changed-files.txt
           if grep -E '^(arch/arm64/boot/dts/|drivers/gpu/drm/msm/disp/|drivers/usb/)' evidence/changed-files.txt; then exit 1; fi
       - name: Install ARM64 compilation and packaging prerequisites
         run: |
