@@ -353,6 +353,7 @@ static void pmic_glink_ucsi_callback(const void *data, size_t len, void *priv)
 {
 	struct pmic_glink_ucsi *ucsi = priv;
 	const struct pmic_glink_hdr *hdr = data;
+	const struct ucsi_notify_ind_msg *ind = data;
 	bool queued;
 
 	switch (le32_to_cpu(hdr->opcode)) {
@@ -363,7 +364,14 @@ static void pmic_glink_ucsi_callback(const void *data, size_t len, void *priv)
 		pmic_glink_ucsi_write_ack(ucsi, data, len);
 		break;
 	case UC_UCSI_USBC_NOTIFY_IND:
-		dev_dbg(ucsi->dev, "oneli-ucsi notify-rx len=%zu\n", len);
+		/* OEM PPM treats notification as CCI; compare it with the read. */
+		if (len == sizeof(*ind))
+			dev_dbg(ucsi->dev,
+				"oneli-ucsi notify-rx len=%zu raw=%08x receiver=%08x\n",
+				len, le32_to_cpu((__force __le32)ind->notification),
+				le32_to_cpu((__force __le32)ind->receiver));
+		else
+			dev_dbg(ucsi->dev, "oneli-ucsi notify-rx len=%zu raw=unavailable\n", len);
 		queued = schedule_work(&ucsi->notify_work);
 		dev_dbg(ucsi->dev, "oneli-ucsi notify-queue queued=%d\n", queued);
 		break;
