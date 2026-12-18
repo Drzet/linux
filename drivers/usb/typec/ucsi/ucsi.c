@@ -39,6 +39,8 @@
 
 void ucsi_notify_common(struct ucsi *ucsi, u32 cci)
 {
+	dev_dbg(ucsi->dev, "oneli-ucsi core-cci cci=%08x flags=%lx\n",
+		cci, READ_ONCE(ucsi->flags));
 	/* Ignore bogus data in CCI if busy indicator is set. */
 	if (cci & UCSI_CCI_BUSY)
 		return;
@@ -115,6 +117,7 @@ EXPORT_SYMBOL_GPL(ucsi_sync_control_common);
 static int ucsi_acknowledge(struct ucsi *ucsi, bool conn_ack)
 {
 	u64 ctrl;
+	int ret;
 
 	ctrl = UCSI_ACK_CC_CI;
 	ctrl |= UCSI_ACK_COMMAND_COMPLETE;
@@ -123,7 +126,13 @@ static int ucsi_acknowledge(struct ucsi *ucsi, bool conn_ack)
 		ctrl |= UCSI_ACK_CONNECTOR_CHANGE;
 	}
 
-	return ucsi->ops->sync_control(ucsi, ctrl, NULL, NULL, 0, NULL, 0);
+	dev_dbg(ucsi->dev, "oneli-ucsi ack-start connector=%d flags=%lx\n",
+		conn_ack, READ_ONCE(ucsi->flags));
+	ret = ucsi->ops->sync_control(ucsi, ctrl, NULL, NULL, 0, NULL, 0);
+	dev_dbg(ucsi->dev, "oneli-ucsi ack-end connector=%d ret=%d flags=%lx\n",
+		conn_ack, ret, READ_ONCE(ucsi->flags));
+
+	return ret;
 }
 
 static int ucsi_run_command(struct ucsi *ucsi, u64 command, u32 *cci,
@@ -853,6 +862,16 @@ static int ucsi_get_connector_status(struct ucsi_connector *con, bool conn_ack)
 
 	ret = ucsi_send_command_common(con->ucsi, command, &con->status, size,
 				       NULL, 0, conn_ack);
+	if (ret >= 0)
+		dev_dbg(con->ucsi->dev,
+			"oneli-ucsi status port=%u ack=%d len=%d connected=%llu change=%04llx partner_type=%llu partner_flags=%llx sourcing=%llu partner=%d\n",
+			con->num, conn_ack, ret, (u64)UCSI_CONSTAT(con, CONNECTED),
+			(u64)UCSI_CONSTAT(con, CHANGE), (u64)UCSI_CONSTAT(con, PARTNER_TYPE),
+			(u64)UCSI_CONSTAT(con, PARTNER_FLAGS), (u64)UCSI_CONSTAT(con, PWR_DIR),
+			!!con->partner);
+	else
+		dev_dbg(con->ucsi->dev, "oneli-ucsi status-error port=%u ack=%d ret=%d\n",
+			con->num, conn_ack, ret);
 
 	return ret < 0 ? ret : 0;
 }
@@ -1297,6 +1316,7 @@ static int ucsi_register_partner(struct ucsi_connector *con)
 	}
 
 	con->partner = partner;
+	dev_dbg(con->ucsi->dev, "oneli-ucsi partner-add port=%u\n", con->num);
 
 	if (con->ucsi->version >= UCSI_VERSION_3_0 &&
 	    UCSI_CONSTAT(con, PARTNER_FLAG_USB4_GEN4))
@@ -1324,6 +1344,7 @@ static void ucsi_unregister_partner(struct ucsi_connector *con)
 	typec_unregister_partner(con->partner);
 	memset(&con->partner_identity, 0, sizeof(con->partner_identity));
 	con->partner = NULL;
+	dev_dbg(con->ucsi->dev, "oneli-ucsi partner-remove port=%u\n", con->num);
 }
 
 static void ucsi_partner_change(struct ucsi_connector *con)
@@ -1373,7 +1394,11 @@ static void ucsi_partner_change(struct ucsi_connector *con)
 		UCSI_CONSTAT(con, PARTNER_FLAG_USB4_GEN4)))))
 		u_role = USB_ROLE_NONE;
 
+	dev_dbg(con->ucsi->dev, "oneli-ucsi role-request port=%u role=%d switch=%d\n",
+		con->num, u_role, !IS_ERR_OR_NULL(con->usb_role_sw));
 	ret = usb_role_switch_set_role(con->usb_role_sw, u_role);
+	dev_dbg(con->ucsi->dev, "oneli-ucsi role-result port=%u role=%d ret=%d\n",
+		con->num, u_role, ret);
 	if (ret)
 		dev_err(con->ucsi->dev, "con:%d: failed to set usb role:%d\n",
 			con->num, u_role);
@@ -1384,6 +1409,8 @@ static int ucsi_check_connection(struct ucsi_connector *con)
 	u8 prev_state = UCSI_CONSTAT(con, CONNECTED);
 	int ret;
 
+	dev_dbg(con->ucsi->dev, "oneli-ucsi connection-check port=%u prev_connected=%u\n",
+		con->num, prev_state);
 	ret = ucsi_get_connector_status(con, false);
 	if (ret) {
 		dev_err(con->ucsi->dev, "GET_CONNECTOR_STATUS failed (%d)\n", ret);
@@ -1455,6 +1482,8 @@ static void ucsi_handle_connector_change(struct work_struct *work)
 
 	mutex_lock(&con->lock);
 
+	dev_dbg(ucsi->dev, "oneli-ucsi connector-work port=%u flags=%lx\n",
+		con->num, READ_ONCE(ucsi->flags));
 	if (!test_and_set_bit(EVENT_PENDING, &ucsi->flags))
 		dev_err_once(ucsi->dev, "%s entered without EVENT_PENDING\n",
 			     __func__);
@@ -1559,6 +1588,7 @@ out_unlock:
 void ucsi_connector_change(struct ucsi *ucsi, u8 num)
 {
 	struct ucsi_connector *con;
+	bool pending, queued;
 
 	if (!(ucsi->ntfy & UCSI_ENABLE_NTFY_CONNECTOR_CHANGE)) {
 		dev_dbg(ucsi->dev, "Early connector change event\n");
@@ -1574,8 +1604,14 @@ void ucsi_connector_change(struct ucsi *ucsi, u8 num)
 
 	con = &ucsi->connector[num - 1];
 
-	if (!test_and_set_bit(EVENT_PENDING, &ucsi->flags))
-		schedule_work(&con->work);
+	pending = test_and_set_bit(EVENT_PENDING, &ucsi->flags);
+	if (!pending) {
+		queued = schedule_work(&con->work);
+		dev_dbg(ucsi->dev, "oneli-ucsi connector-queue port=%u queued=%d\n",
+			num, queued);
+	} else {
+		dev_dbg(ucsi->dev, "oneli-ucsi connector-pending port=%u\n", num);
+	}
 }
 EXPORT_SYMBOL_GPL(ucsi_connector_change);
 
@@ -1709,6 +1745,8 @@ static int ucsi_dr_swap(struct typec_port *port, enum typec_data_role role)
 	mutex_lock(&con->lock);
 
 	if (!con->partner) {
+		dev_dbg(con->ucsi->dev, "oneli-ucsi dr-swap-no-partner port=%u role=%d\n",
+			con->num, role);
 		ret = -ENOTCONN;
 		goto out_unlock;
 	}
@@ -1966,7 +2004,11 @@ static int ucsi_register_port(struct ucsi *ucsi, struct ucsi_connector *con)
 	if (!(UCSI_CONSTAT(con, PARTNER_FLAG_USB)))
 		u_role = USB_ROLE_NONE;
 
+	dev_dbg(con->ucsi->dev, "oneli-ucsi role-request port=%u role=%d switch=%d\n",
+		con->num, u_role, !IS_ERR_OR_NULL(con->usb_role_sw));
 	ret = usb_role_switch_set_role(con->usb_role_sw, u_role);
+	dev_dbg(con->ucsi->dev, "oneli-ucsi role-result port=%u role=%d ret=%d\n",
+		con->num, u_role, ret);
 	if (ret) {
 		dev_err(ucsi->dev, "con:%d: failed to set usb role:%d\n",
 			con->num, u_role);
