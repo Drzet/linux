@@ -536,6 +536,10 @@ struct ucsi_connector {
 	struct workqueue_struct *wq;
 	struct list_head partner_tasks;
 
+	/* oneli: USB host start deferred until the partner's alt mode is up */
+	bool oneli_host_pending;
+	unsigned long oneli_host_deadline;
+
 	struct typec_port *port;
 	struct typec_partner *partner;
 	struct typec_cable *cable;
