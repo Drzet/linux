@@ -14,7 +14,9 @@
 #include <linux/string_choices.h>
 #include <drm/display/drm_dp_aux_bus.h>
 #include <drm/display/drm_hdmi_audio_helper.h>
+#include <drm/drm_connector.h>
 #include <drm/drm_edid.h>
+#include <drm/drm_probe_helper.h>
 
 #include "msm_drv.h"
 #include "msm_kms.h"
@@ -55,6 +57,10 @@ struct msm_dp_display_private {
 
 	struct mutex plugged_lock;
 	bool plugged;
+
+	/* unplugged while the stream was on; see msm_dp_link_bad_work() */
+	bool replug_pending;
+	struct work_struct link_bad_work;
 
 	struct drm_device *drm_dev;
 
@@ -407,6 +413,19 @@ static int msm_dp_display_handle_irq_hpd(struct msm_dp_display_private *dp)
 	return 0;
 }
 
+static void msm_dp_link_bad_work(struct work_struct *work)
+{
+	struct msm_dp_display_private *dp =
+		container_of(work, struct msm_dp_display_private, link_bad_work);
+	struct drm_connector *connector = dp->msm_dp_display.connector;
+
+	if (!connector || !dp->msm_dp_display.power_on)
+		return;
+	drm_dbg_dp(dp->drm_dev, "replug with active stream: link-status BAD\n");
+	drm_connector_set_link_status_property(connector, DRM_MODE_LINK_STATUS_BAD);
+	drm_kms_helper_connector_hotplug_event(connector);
+}
+
 static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
 {
 	int ret;
@@ -429,6 +448,19 @@ static int msm_dp_hpd_plug_handle(struct msm_dp_display_private *dp)
 	msm_dp_display_host_phy_init(dp);
 
 	ret = msm_dp_display_process_hpd_high(dp);
+
+	/*
+	 * Re-plugged while the stream is still marked on (userspace did not
+	 * disable the output during the short unplug): the sink lost the link,
+	 * but the stream path skips training while power_on is set. Report the
+	 * link as BAD from a work item: this runs from ->hpd_notify(), which
+	 * the bridge connector calls from ->detect() with connection_mutex
+	 * already held, so the property cannot be set here directly.
+	 */
+	if (!ret && dp->replug_pending && dp->msm_dp_display.power_on &&
+	    dp->msm_dp_display.connector)
+		schedule_work(&dp->link_bad_work);
+	dp->replug_pending = false;
 
 	drm_dbg_dp(dp->drm_dev, "After, type=%d sink_count=%d\n",
 			dp->msm_dp_display.connector_type,
@@ -458,6 +490,9 @@ static int msm_dp_hpd_unplug_handle(struct msm_dp_display_private *dp)
 	struct platform_device *pdev = dp->msm_dp_display.pdev;
 
 	dp->panel->video_test = false;
+
+	if (dp->msm_dp_display.power_on)
+		dp->replug_pending = true;
 
 	msm_dp_aux_enable_xfers(dp->aux, false);
 
@@ -1232,6 +1267,7 @@ static int msm_dp_display_probe(struct platform_device *pdev)
 
 	dp->msm_dp_display.pdev = pdev;
 	dp->id = desc->id;
+	INIT_WORK(&dp->link_bad_work, msm_dp_link_bad_work);
 	dp->msm_dp_display.connector_type = msm_dp_display_get_connector_type(pdev, desc);
 	dp->wide_bus_supported = desc->wide_bus_supported;
 	dp->msm_dp_display.is_edp =
@@ -1289,6 +1325,7 @@ static void msm_dp_display_remove(struct platform_device *pdev)
 	struct msm_dp_display_private *dp = dev_get_dp_display_private(&pdev->dev);
 
 	component_del(&pdev->dev, &msm_dp_display_comp_ops);
+	cancel_work_sync(&dp->link_bad_work);
 	msm_dp_display_deinit_sub_modules(dp);
 	platform_set_drvdata(pdev, NULL);
 }
