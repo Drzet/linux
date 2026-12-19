@@ -744,3 +744,55 @@
 	/delete-property/ msi-map;
 	/delete-property/ msi-map-mask;
 };
+
+/*
+ * The WCN6855 carries a placeholder BD address, so without this the
+ * controller registers unconfigured. Fixed locally administered address
+ * 02:0E:11:00:00:B7 (byte order little-endian). The phone's real address is
+ * a private identifier and is not committed; a local overlay can replace it.
+ */
+&oneli_bluetooth {
+	local-bd-address = [ b7 00 00 11 0e 02 ];
+};
+
+/*
+ * Bluetooth UART (QUP SE20, 4-wire: gpio76 CTS, 77 RTS, 78 TX, 79 RX). The
+ * SoC default state had no per-pin bias: RX floats while the WCN6855 is in
+ * in-band sleep, which can corrupt frames (lost key-up events, dropped LE
+ * links). Same per-pin configuration as other WCN6855-on-UART boards
+ * (e.g. ThinkPad X13s): CTS bus-hold, RTS/TX 2 mA no pull, RX pull-up.
+ */
+&qup_uart20_default {
+	/delete-property/ pins;
+	/delete-property/ function;
+
+	cts-pins {
+		pins = "gpio76";
+		function = "qup20";
+		bias-bus-hold;
+	};
+
+	rts-pins {
+		pins = "gpio77";
+		function = "qup20";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	tx-pins {
+		pins = "gpio78";
+		function = "qup20";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	rx-pins {
+		pins = "gpio79";
+		function = "qup20";
+		bias-pull-up;
+	};
+};
+
+&oneli_bluetooth {
+	max-speed = <3200000>;
+};
