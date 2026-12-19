@@ -674,3 +674,13 @@
 	/delete-property/ msi-map;
 	/delete-property/ msi-map-mask;
 };
+
+/*
+ * The WCN6855 carries a placeholder BD address, so without this the
+ * controller registers unconfigured. Fixed locally administered address
+ * 02:0E:11:00:00:B7 (byte order little-endian). The phone's real address is
+ * a private identifier and is not committed; a local overlay can replace it.
+ */
+&oneli_bluetooth {
+	local-bd-address = [ b7 00 00 11 0e 02 ];
+};
