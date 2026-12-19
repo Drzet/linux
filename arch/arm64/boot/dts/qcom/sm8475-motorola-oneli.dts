@@ -796,6 +796,35 @@
 };
 
 /*
+ * USB 3 through the dock. The ADSP picks DP pin assignment D with this dock
+ * (dp_debug: num_lanes = 2, HBR2), so two QMP lanes are free for SuperSpeed.
+ * Give DWC3 its USB3 PHY and graph link back and drop the HS-only settings of
+ * the DP transport fragment (experiment; DP stays on 2 lanes).
+ */
+&usb_1 {
+	/delete-property/ qcom,select-utmi-as-pipe-clk;
+	maximum-speed = "super-speed";
+	phys = <&usb_1_hsphy>, <&usb_1_qmpphy QMP_USB43DP_USB3_PHY>;
+	phy-names = "usb2-phy", "usb3-phy";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@1 {
+			reg = <1>;
+			oneli_dwc3_ss: endpoint {
+				remote-endpoint = <&usb_1_qmpphy_usb_ss_in>;
+			};
+		};
+	};
+};
+
+&usb_1_qmpphy_usb_ss_in {
+	remote-endpoint = <&oneli_dwc3_ss>;
+};
+
+/*
  * Bluetooth UART (QUP SE20, 4-wire: gpio76 CTS, 77 RTS, 78 TX, 79 RX). The
  * SoC default state had no per-pin bias: RX floats while the WCN6855 is in
  * in-band sleep, which can corrupt frames (lost key-up events, dropped LE
