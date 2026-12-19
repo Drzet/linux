@@ -5435,6 +5435,19 @@ static void hub_port_connect(struct usb_hub *hub, int port1, u16 portstatus,
 	if (portchange & (USB_PORT_STAT_C_CONNECTION |
 				USB_PORT_STAT_C_ENABLE)) {
 		status = hub_port_debounce_be_stable(hub, port1);
+		/*
+		 * oneli: a USB-C dock restarting its internal hub (DP alt mode
+		 * entry, power changes) can make the lines flap for longer than
+		 * one debounce window. The change bit is cleared while
+		 * debouncing, so after a failure the port would never be looked
+		 * at again although the lines settle a moment later. Give it
+		 * one more window after a short pause before giving up.
+		 */
+		if (status == -ETIMEDOUT) {
+			dev_info(&port_dev->dev, "connect-debounce timed out, retrying once\n");
+			msleep(500);
+			status = hub_port_debounce_be_stable(hub, port1);
+		}
 		if (status < 0) {
 			if (status != -ENODEV &&
 				port1 != unreliable_port &&
