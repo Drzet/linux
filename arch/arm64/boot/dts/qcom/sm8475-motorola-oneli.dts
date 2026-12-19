@@ -684,3 +684,13 @@
 &oneli_bluetooth {
 	local-bd-address = [ b7 00 00 11 0e 02 ];
 };
+
+/* Power key and volume down (RESIN) on the PMK8350 PON. */
+&pon_pwrkey {
+	status = "okay";
+};
+
+&pon_resin {
+	linux,code = <KEY_VOLUMEDOWN>;
+	status = "okay";
+};
