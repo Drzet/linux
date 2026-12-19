@@ -65,6 +65,8 @@ struct pm8941_data {
 	const char	*phys;
 };
 
+#define ONELI_PWRKEY_QUIET_S	30
+
 struct pm8941_pwrkey {
 	struct device *dev;
 	int irq;
@@ -81,6 +83,7 @@ struct pm8941_pwrkey {
 	u32 sw_debounce_time_us;
 	ktime_t sw_debounce_end_time;
 	bool last_status;
+	ktime_t boot_quiet_end;	/* oneli: no simulated press before this */
 	const struct pm8941_data *data;
 };
 
@@ -170,6 +173,22 @@ static irqreturn_t pm8941_pwrkey_irq(int irq, void *_data)
 	if (pwrkey->sw_debounce_time_us && !sts)
 		pwrkey->sw_debounce_end_time = ktime_add_us(ktime_get(),
 						pwrkey->sw_debounce_time_us);
+
+	/*
+	 * oneli: a release that arrives soon after probe without a press is the
+	 * tail of the press that powered the phone on or left charging mode (the
+	 * bootloader/ramdisk saw the press, the PMIC latched the release). Turning
+	 * it into a full press made the login screen power the phone off again
+	 * ("boot loop"). Drop it during the first ONELI_PWRKEY_QUIET_S seconds.
+	 */
+	if (!pwrkey->last_status && !sts &&
+	    ktime_before(ktime_get(), pwrkey->boot_quiet_end)) {
+		dev_info(pwrkey->dev, "ignoring lone release %lld ms after probe\n",
+			 ktime_ms_delta(ktime_get(),
+					ktime_sub_ms(pwrkey->boot_quiet_end,
+						     ONELI_PWRKEY_QUIET_S * MSEC_PER_SEC)));
+		return IRQ_HANDLED;
+	}
 
 	/*
 	 * Simulate a press event in case a release event occurred without a
@@ -377,6 +396,7 @@ static int pm8941_pwrkey_probe(struct platform_device *pdev)
 		}
 	}
 
+	pwrkey->boot_quiet_end = ktime_add_ms(ktime_get(), ONELI_PWRKEY_QUIET_S * MSEC_PER_SEC);
 	error = devm_request_threaded_irq(&pdev->dev, pwrkey->irq,
 					  NULL, pm8941_pwrkey_irq,
 					  IRQF_ONESHOT,
