@@ -85,11 +85,12 @@ struct dw9719_device {
 	struct v4l2_subdev sd;
 	struct device *dev;
 	struct regmap *regmap;
-	struct regulator *regulator;
+	struct regulator_bulk_data supplies[2];
 	enum dw9719_model model;
 	u32 mode_low_bits;
 	u32 sac_mode;
 	u32 vcm_freq;
+	bool in_use;
 
 	struct dw9719_v4l2_ctrls {
 		struct v4l2_ctrl_handler handler;
@@ -107,7 +108,8 @@ static int dw9719_power_down(struct dw9719_device *dw9719)
 	 */
 	if (cci_write(dw9719->regmap, reg_pwr, DW9719_SHUTDOWN, NULL))
 		dev_err(dw9719->dev, "Error writing to power register\n");
-	return regulator_disable(dw9719->regulator);
+	return regulator_bulk_disable(ARRAY_SIZE(dw9719->supplies),
+				      dw9719->supplies);
 }
 
 static int dw9719_power_up(struct dw9719_device *dw9719, bool detect)
@@ -117,7 +119,8 @@ static int dw9719_power_up(struct dw9719_device *dw9719, bool detect)
 	int ret;
 	int err;
 
-	ret = regulator_enable(dw9719->regulator);
+	ret = regulator_bulk_enable(ARRAY_SIZE(dw9719->supplies),
+				    dw9719->supplies);
 	if (ret)
 		return ret;
 
@@ -231,28 +234,42 @@ static int dw9719_t_focus_abs(struct dw9719_device *dw9719, s32 value)
 	return cci_write(dw9719->regmap, reg, value, NULL);
 }
 
+/*
+ * The lens is powered only while a position other than 0 is set. Opening the
+ * device alone does not power it: libcamera, and with it the desktop's media
+ * service, keeps every lens open for as long as it runs.
+ */
 static int dw9719_set_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct dw9719_device *dw9719 = container_of(ctrl->handler,
 						    struct dw9719_device,
 						    ctrls.handler);
-	int ret;
+	int ret, val;
 
-	/* Only apply changes to the controls if the device is powered up */
-	if (!pm_runtime_get_if_in_use(dw9719->dev))
+	if (ctrl->id != V4L2_CID_FOCUS_ABSOLUTE)
+		return -EINVAL;
+
+	if (ctrl->val && !dw9719->in_use) {
+		ret = pm_runtime_resume_and_get(dw9719->dev);
+		if (ret)
+			return ret;
+		dw9719->in_use = true;
+	}
+	if (!dw9719->in_use)
 		return 0;
 
-	switch (ctrl->id) {
-	case V4L2_CID_FOCUS_ABSOLUTE:
-		ret = dw9719_t_focus_abs(dw9719, ctrl->val);
-		break;
-	default:
-		ret = -EINVAL;
+	if (ctrl->val)
+		return dw9719_t_focus_abs(dw9719, ctrl->val);
+
+	/* Back to rest in small steps, then off */
+	for (val = ctrl->cur.val; val > 0; val -= DW9719_CTRL_STEPS) {
+		dw9719_t_focus_abs(dw9719, val);
+		usleep_range(DW9719_CTRL_DELAY_US, DW9719_CTRL_DELAY_US + 10);
 	}
+	dw9719->in_use = false;
+	pm_runtime_put_autosuspend(dw9719->dev);
 
-	pm_runtime_put(dw9719->dev);
-
-	return ret;
+	return 0;
 }
 
 static const struct v4l2_ctrl_ops dw9719_ctrl_ops = {
@@ -306,20 +323,26 @@ err_power_down:
 	return ret;
 }
 
-static int dw9719_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
-{
-	return pm_runtime_resume_and_get(sd->dev);
-}
-
 static int dw9719_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
-	pm_runtime_put_autosuspend(sd->dev);
+	struct dw9719_device *dw9719 = to_dw9719_device(sd);
+
+	if (!v4l2_fh_is_singular(&fh->vfh))
+		return 0;
+
+	v4l2_ctrl_lock(dw9719->ctrls.focus);
+	__v4l2_ctrl_s_ctrl(dw9719->ctrls.focus, 0);
+	/* Still in use if the first position was refused */
+	if (dw9719->in_use) {
+		dw9719->in_use = false;
+		pm_runtime_put_autosuspend(sd->dev);
+	}
+	v4l2_ctrl_unlock(dw9719->ctrls.focus);
 
 	return 0;
 }
 
 static const struct v4l2_subdev_internal_ops dw9719_internal_ops = {
-	.open = dw9719_open,
 	.close = dw9719_close,
 };
 
@@ -367,10 +390,13 @@ static int dw9719_probe(struct i2c_client *client)
 
 	dw9719->dev = &client->dev;
 
-	dw9719->regulator = devm_regulator_get(&client->dev, "vdd");
-	if (IS_ERR(dw9719->regulator))
-		return dev_err_probe(&client->dev, PTR_ERR(dw9719->regulator),
-				     "getting regulator\n");
+	/* The I/O supply is optional: a missing one becomes a dummy */
+	dw9719->supplies[0].supply = "vddio";
+	dw9719->supplies[1].supply = "vdd";
+	ret = devm_regulator_bulk_get(&client->dev, ARRAY_SIZE(dw9719->supplies),
+				      dw9719->supplies);
+	if (ret)
+		return dev_err_probe(&client->dev, ret, "getting regulators\n");
 
 	v4l2_i2c_subdev_init(&dw9719->sd, client, &dw9719_ops);
 	dw9719->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
@@ -394,6 +420,22 @@ static int dw9719_probe(struct i2c_client *client)
 	 */
 
 	ret = dw9719_power_up(dw9719, true);
+	if (ret && dw9719->model == DW9800K) {
+		/*
+		 * There is no ID register to check, and a camera whose
+		 * lens-focus points here only appears once this driver binds.
+		 * Register anyway, powered down: the camera then works with
+		 * the lens at rest and opening the lens reports the error.
+		 */
+		dev_warn(&client->dev, "lens does not answer: %d\n", ret);
+		pm_runtime_enable(&client->dev);
+		ret = v4l2_async_register_subdev(&dw9719->sd);
+		if (ret < 0) {
+			pm_runtime_disable(&client->dev);
+			goto err_cleanup_media;
+		}
+		return 0;
+	}
 	if (ret)
 		goto err_cleanup_media;
 
@@ -463,7 +505,7 @@ static DEFINE_RUNTIME_DEV_PM_OPS(dw9719_pm_ops, dw9719_suspend, dw9719_resume,
 static struct i2c_driver dw9719_i2c_driver = {
 	.driver = {
 		.name = "dw9719",
-		.pm = pm_sleep_ptr(&dw9719_pm_ops),
+		.pm = pm_ptr(&dw9719_pm_ops),
 		.of_match_table = dw9719_of_table,
 	},
 	.probe = dw9719_probe,
