@@ -367,8 +367,16 @@ static int adc7_do_conversion(struct adc5_chip *adc,
 		goto unlock;
 	}
 
-	/* No support for polling mode at present */
-	wait_for_completion_timeout(&adc->complete, ADC7_CONV_TIMEOUT);
+	/*
+	 * No support for polling mode at present. The data registers keep the
+	 * result of the previous conversion, which may be another channel's.
+	 */
+	if (!wait_for_completion_timeout(&adc->complete, ADC7_CONV_TIMEOUT)) {
+		dev_err_ratelimited(adc->dev, "%s conversion timed out\n",
+				    prop->channel_name);
+		ret = -ETIMEDOUT;
+		goto unlock;
+	}
 
 	ret = adc5_read(adc, ADC5_USR_STATUS1, &status, 1);
 	if (ret)
