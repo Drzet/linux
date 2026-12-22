@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Motorola razr 2022 (oneli): rear main camera, OV50A with an AK7377 lens.
+ *
+ * Source as in sm8475-motorola-oneli-camera.dtsi (rear_main). Address, three
+ * trio C-PHY link and lens type as in oneli's stock sensor file.
+ *
+ * The module also has a DW9781C stabiliser at 0x72 on this bus, supplied by
+ * LDO5. It has no node and its supply stays off: the published drivers can
+ * erase its firmware.
+ */
+
+/ {
+	oneli_cam_main_avdd: regulator-oneli-cam-main-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "oneli-cam-main-avdd";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		regulator-enable-ramp-delay = <233>;
+		gpio = <&tlmm 122 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&oneli_bobc>;
+		pinctrl-0 = <&oneli_cam_main_avdd_en>;
+		pinctrl-names = "default";
+	};
+
+	oneli_cam_main_dvdd: regulator-oneli-cam-main-dvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "oneli-cam-main-dvdd";
+		regulator-min-microvolt = <1100000>;
+		regulator-max-microvolt = <1100000>;
+		regulator-enable-ramp-delay = <233>;
+		gpio = <&tlmm 120 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&oneli_s12b>;
+		pinctrl-0 = <&oneli_cam_main_dvdd_en>;
+		pinctrl-names = "default";
+	};
+};
+
+&oneli_cam_pmic {
+	regulators {
+		oneli_cam_main_afvdd: ldo6 {
+			regulator-name = "oneli-cam-main-afvdd";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+		};
+	};
+};
+
+&camss {
+	ports {
+		port@1 {
+			oneli_csiphy1_in: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				remote-endpoint = <&oneli_cam_main_out>;
+			};
+		};
+	};
+};
+
+&cci0 {
+	status = "okay";
+};
+
+&cci0_i2c1 {
+	clock-frequency = <400000>;
+
+	oneli_cam_main_lens: camera-lens@c {
+		compatible = "asahi-kasei,ak7377";
+		reg = <0x0c>;
+		vdd-supply = <&oneli_cam_main_afvdd>;
+		vio-supply = <&oneli_cam_vio>;
+	};
+
+	camera@10 {
+		compatible = "ovti,ov50a";
+		reg = <0x10>;
+
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 117 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&oneli_cam_mclk2>, <&oneli_cam_main_reset>;
+		pinctrl-names = "default";
+
+		vddio-supply = <&oneli_cam_vio>;
+		vdda-supply = <&oneli_cam_main_avdd>;
+		vddd-supply = <&oneli_cam_main_dvdd>;
+
+		lens-focus = <&oneli_cam_main_lens>;
+		orientation = <1>;
+		/* Stock roll 90 gives a preview that is upside down in Linux */
+		rotation = <270>;
+
+		port {
+			oneli_cam_main_out: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <1 2 3>;
+				link-frequencies = /bits/ 64 <959595000>;
+				remote-endpoint = <&oneli_csiphy1_in>;
+			};
+		};
+	};
+};
+
+&tlmm {
+	oneli_cam_main_dvdd_en: oneli-cam-main-dvdd-en-state {
+		pins = "gpio120";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	oneli_cam_main_avdd_en: oneli-cam-main-avdd-en-state {
+		pins = "gpio122";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	oneli_cam_mclk2: oneli-cam-mclk2-state {
+		pins = "gpio102";
+		function = "cam_mclk";
+		drive-strength = <6>;
+		bias-disable;
+	};
+
+	oneli_cam_main_reset: oneli-cam-main-reset-state {
+		pins = "gpio117";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
