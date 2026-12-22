@@ -806,6 +806,13 @@
 	};
 };
 
+/*
+ * Rear cameras only. The inner one does not answer yet, and a sensor that never
+ * binds hides all others. It is in sm8475-motorola-oneli-camera-front.dtsi.
+ */
+#include "sm8475-motorola-oneli-camera.dtsi"
+#include "sm8475-motorola-oneli-camera-main.dtsi"
+
 /* External scanout profile: transport must precede Display. */
 #include "sm8475-motorola-oneli-dp-transport.dtsi"
 #include "sm8475-motorola-oneli-dp-display.dtsi"
