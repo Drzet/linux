@@ -778,6 +778,7 @@
 
 /* Cameras */
 #include "sm8475-motorola-oneli-camera.dtsi"
+#include "sm8475-motorola-oneli-camera-front.dtsi"
 
 /* External scanout profile: transport must precede Display. */
 #include "sm8475-motorola-oneli-dp-transport.dtsi"
