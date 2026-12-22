@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Motorola razr 2022 (oneli): camera power chip and rear ultrawide camera.
+ *
+ * Source: MotorolaMobilityLLC/kernel-camera-devicetree
+ * cape-camera-sensor-oneli-common.dtsi (blob a9a0e0dd, dvt1b and later) and
+ * cape-camera.dtsi. GPIO, supply, voltage, CCI, CSIPHY and MCLK numbers are
+ * Motorola's. The sensor names come from the module list of the stock vendor
+ * image (mot_oneli_hi1336_qtech, mot_oneli_ov32c4c_qtech, mot_oneli_ov50a_sunny).
+ */
+
+#include <dt-bindings/clock/qcom,sm8450-camcc.h>
+#include <dt-bindings/media/video-interfaces.h>
+
+/* QUP SE19, gpio72 SDA / gpio73 SCL: used by the camera power chip only */
+&i2c19 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	/*
+	 * Stock calls gpio11 "semi,cs-gpios" and only ever drives it low, so
+	 * low is taken as the working state [INFERRED].
+	 */
+	oneli_cam_pmic: regulator@29 {
+		compatible = "willsemi,wl2864c";
+		reg = <0x29>;
+		enable-gpios = <&tlmm 11 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&oneli_cam_pmic_cs>;
+		pinctrl-names = "default";
+		vin1-supply = <&oneli_s12b>;
+		vin2-supply = <&oneli_bobc>;
+
+		/* LDO5 and LDO6 (main camera stabiliser and lens) stay off */
+		regulators {
+			oneli_cam_uw_dvdd: ldo1 {
+				regulator-name = "oneli-cam-uw-dvdd";
+				regulator-min-microvolt = <1100000>;
+				regulator-max-microvolt = <1100000>;
+			};
+
+			oneli_cam_front_dvdd: ldo2 {
+				regulator-name = "oneli-cam-front-dvdd";
+				regulator-min-microvolt = <1100000>;
+				regulator-max-microvolt = <1100000>;
+			};
+
+			oneli_cam_uw_avdd: ldo3 {
+				regulator-name = "oneli-cam-uw-avdd";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			oneli_cam_uw_afvdd: ldo4 {
+				regulator-name = "oneli-cam-uw-afvdd";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			/* I/O supply of every camera module */
+			oneli_cam_vio: ldo7 {
+				regulator-name = "oneli-cam-vio";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+		};
+	};
+};
+
+/* pm8350 L5B 0.88 V (147 mA) and pm8350c L10C 1.2 V (59.4 mA), as stock */
+&camss {
+	vdda-phy-supply = <&oneli_l5b>;
+	vdda-pll-supply = <&oneli_l10c>;
+	status = "okay";
+
+	ports {
+		port@4 {
+			oneli_csiphy4_in: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&oneli_cam_uw_out>;
+			};
+		};
+	};
+};
+
+&cci1 {
+	status = "okay";
+};
+
+&cci1_i2c1 {
+	clock-frequency = <400000>;
+
+	/*
+	 * Lens of the ultrawide. Motorola's camera kernel lists oneli with one
+	 * DW9800-type lens at 0x0c on LDO7 and LDO4, start-up values 0x40 and
+	 * 0x7e, and the stock device tree puts the actuator with these two
+	 * supplies on CCI1 master 1. That it is this bus is [INFERRED]: the
+	 * camera kernel's own bus number (2) does not exist on this SoC.
+	 */
+	oneli_cam_uw_lens: actuator@c {
+		compatible = "dongwoon,dw9800k";
+		reg = <0x0c>;
+		vdd-supply = <&oneli_cam_uw_afvdd>;
+		vddio-supply = <&oneli_cam_vio>;
+		dongwoon,sac-mode = <1>;
+		dongwoon,vcm-prescale = <0x7e>;
+	};
+
+	/*
+	 * Address, lane count and D-PHY as in the stock files of the same
+	 * Q-Tech module on the SM8475 ThinkPhone and razr 40 ultra [INFERRED
+	 * for oneli]. Check with tools/native-shell/camera/camfacts.py.
+	 */
+	camera@20 {
+		compatible = "hynix,hi1336";
+		reg = <0x20>;
+
+		clocks = <&camcc CAM_CC_MCLK4_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK4_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		/*
+		 * The stock pin group "rst4" names gpio119, but the line the
+		 * stock sensor node drives (gpio-reset) is gpio108.
+		 */
+		reset-gpios = <&tlmm 108 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&oneli_cam_mclk4>, <&oneli_cam_uw_reset>;
+		pinctrl-names = "default";
+
+		vddio-supply = <&oneli_cam_vio>;
+		vdda-supply = <&oneli_cam_uw_avdd>;
+		vddd-supply = <&oneli_cam_uw_dvdd>;
+
+		lens-focus = <&oneli_cam_uw_lens>;
+		orientation = <1>;
+		/* Stock roll 90; to be confirmed against a picture */
+		rotation = <90>;
+
+		port {
+			oneli_cam_uw_out: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <357000000 714000000>;
+				remote-endpoint = <&oneli_csiphy4_in>;
+			};
+		};
+	};
+};
+
+&tlmm {
+	oneli_cam_pmic_cs: oneli-cam-pmic-cs-state {
+		pins = "gpio11";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	oneli_cam_mclk4: oneli-cam-mclk4-state {
+		pins = "gpio104";
+		function = "cam_mclk";
+		drive-strength = <6>;
+		bias-disable;
+	};
+
+	oneli_cam_uw_reset: oneli-cam-uw-reset-state {
+		pins = "gpio108";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
