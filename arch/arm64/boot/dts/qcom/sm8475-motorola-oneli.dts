@@ -289,6 +289,7 @@
 
 		/* Oneli source: L2/L8 share S1C; L10 is fed by S12B. */
 		vdd-l2-l8-supply = <&oneli_s1c>;
+		vdd-l6-l9-l11-supply = <&oneli_bobc>;
 		vdd-l10-supply = <&oneli_s12b>;
 
 		oneli_s1c: smps1 {
@@ -307,6 +308,17 @@
 			 * The physical B_PLUS input has no truthful parent
 			 * regulator in Linux at this stage. No fixed supply.
 			 */
+		};
+
+		/*
+		 * Fingerprint sensor VDD. Range from Motorola's
+		 * cape-oneli-fingerprint.dtsi (3.300 V, max 3.308 V).
+		 */
+		oneli_l9c: ldo9 {
+			regulator-name = "oneli-l9c-fingerprint";
+			regulator-min-microvolt = <3300000>;
+			regulator-max-microvolt = <3308000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		oneli_l10c: ldo10 {
@@ -547,6 +559,39 @@
 	oneli_radio_swctrl: oneli-radio-swctrl-state {
 		pins = "gpio82";
 		function = "gpio";
+		bias-disable;
+	};
+};
+
+/*
+ * FPC fingerprint sensor in the power button. Linux owns power, reset and the
+ * interrupt only. The sensor's SPI bus belongs to TrustZone: GPIO36-39 stay in
+ * gpio-reserved-ranges and no SPI controller is enabled for it.
+ */
+/ {
+	fingerprint {
+		compatible = "fpc,fpc1020";
+		interrupts-extended = <&tlmm 40 IRQ_TYPE_EDGE_RISING>;
+		irq-gpios = <&tlmm 40 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 42 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&oneli_l9c>;
+		pinctrl-0 = <&oneli_fp_irq>, <&oneli_fp_rst>;
+		pinctrl-names = "default";
+	};
+};
+
+&tlmm {
+	oneli_fp_irq: oneli-fp-irq-state {
+		pins = "gpio40";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	oneli_fp_rst: oneli-fp-rst-state {
+		pins = "gpio42";
+		function = "gpio";
+		drive-strength = <2>;
 		bias-disable;
 	};
 };
