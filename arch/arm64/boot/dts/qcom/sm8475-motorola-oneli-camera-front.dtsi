@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Motorola razr 2022 (oneli): inner (selfie) camera. OPTIONAL, see
+ * docs/handoffs/oneli-camera.md: CAMSS shows no camera at all while an
+ * enabled sensor fails to probe, so this is a separate patch.
+ *
+ * Source as in sm8475-motorola-oneli-camera.dtsi (front_main). I2C address
+ * and the four lane D-PHY link are [INFERRED] from Motorola's driver for the
+ * same sensor on another phone; confirm with camfacts.py before building.
+ * Stock feeds 19.2 MHz MCLK. The published tables are for 24 MHz, so 24 MHz
+ * is used here.
+ */
+
+/ {
+	oneli_cam_front_avdd: regulator-oneli-cam-front-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "oneli-cam-front-avdd";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		regulator-enable-ramp-delay = <233>;
+		gpio = <&tlmm 121 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&oneli_bobc>;
+		pinctrl-0 = <&oneli_cam_front_avdd_en>;
+		pinctrl-names = "default";
+	};
+};
+
+&camss {
+	ports {
+		port@2 {
+			oneli_csiphy2_in: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				clock-lanes = <7>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&oneli_cam_front_out>;
+			};
+		};
+	};
+};
+
+&cci0 {
+	status = "okay";
+};
+
+&cci0_i2c0 {
+	clock-frequency = <400000>;
+
+	camera@10 {
+		compatible = "ovti,ov32c4c";
+		reg = <0x10>;
+
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&oneli_cam_mclk1>, <&oneli_cam_front_reset>;
+		pinctrl-names = "default";
+
+		vddio-supply = <&oneli_cam_vio>;
+		vdda-supply = <&oneli_cam_front_avdd>;
+		vddd-supply = <&oneli_cam_front_dvdd>;
+
+		orientation = <0>;
+		/* Stock roll 270; to be confirmed against a picture */
+		rotation = <270>;
+
+		port {
+			oneli_cam_front_out: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <400000000>;
+				remote-endpoint = <&oneli_csiphy2_in>;
+			};
+		};
+	};
+};
+
+&tlmm {
+	oneli_cam_front_avdd_en: oneli-cam-front-avdd-en-state {
+		pins = "gpio121";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	oneli_cam_mclk1: oneli-cam-mclk1-state {
+		pins = "gpio101";
+		function = "cam_mclk";
+		drive-strength = <6>;
+		bias-disable;
+	};
+
+	oneli_cam_front_reset: oneli-cam-front-reset-state {
+		pins = "gpio24";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
