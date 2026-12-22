@@ -119,6 +119,16 @@ config VIDEO_HI556
 	  To compile this driver as a module, choose M here: the
 	  module will be called hi556.
 
+config VIDEO_HI1336
+	tristate "SK Hynix Hi1336 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the SK Hynix Hi1336
+	  13 MP camera sensor with a four lane MIPI D-PHY output.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called hi1336.
+
 config VIDEO_HI846
 	tristate "Hynix Hi-846 sensor support"
 	help
