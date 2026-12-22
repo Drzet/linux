@@ -85,7 +85,7 @@ struct dw9719_device {
 	struct v4l2_subdev sd;
 	struct device *dev;
 	struct regmap *regmap;
-	struct regulator *regulator;
+	struct regulator_bulk_data supplies[2];
 	enum dw9719_model model;
 	u32 mode_low_bits;
 	u32 sac_mode;
@@ -107,7 +107,8 @@ static int dw9719_power_down(struct dw9719_device *dw9719)
 	 */
 	if (cci_write(dw9719->regmap, reg_pwr, DW9719_SHUTDOWN, NULL))
 		dev_err(dw9719->dev, "Error writing to power register\n");
-	return regulator_disable(dw9719->regulator);
+	return regulator_bulk_disable(ARRAY_SIZE(dw9719->supplies),
+				      dw9719->supplies);
 }
 
 static int dw9719_power_up(struct dw9719_device *dw9719, bool detect)
@@ -117,7 +118,8 @@ static int dw9719_power_up(struct dw9719_device *dw9719, bool detect)
 	int ret;
 	int err;
 
-	ret = regulator_enable(dw9719->regulator);
+	ret = regulator_bulk_enable(ARRAY_SIZE(dw9719->supplies),
+				    dw9719->supplies);
 	if (ret)
 		return ret;
 
@@ -367,10 +369,13 @@ static int dw9719_probe(struct i2c_client *client)
 
 	dw9719->dev = &client->dev;
 
-	dw9719->regulator = devm_regulator_get(&client->dev, "vdd");
-	if (IS_ERR(dw9719->regulator))
-		return dev_err_probe(&client->dev, PTR_ERR(dw9719->regulator),
-				     "getting regulator\n");
+	/* The I/O supply is optional: a missing one becomes a dummy */
+	dw9719->supplies[0].supply = "vddio";
+	dw9719->supplies[1].supply = "vdd";
+	ret = devm_regulator_bulk_get(&client->dev, ARRAY_SIZE(dw9719->supplies),
+				      dw9719->supplies);
+	if (ret)
+		return dev_err_probe(&client->dev, ret, "getting regulators\n");
 
 	v4l2_i2c_subdev_init(&dw9719->sd, client, &dw9719_ops);
 	dw9719->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
@@ -394,6 +399,22 @@ static int dw9719_probe(struct i2c_client *client)
 	 */
 
 	ret = dw9719_power_up(dw9719, true);
+	if (ret && dw9719->model == DW9800K) {
+		/*
+		 * There is no ID register to check, and a camera whose
+		 * lens-focus points here only appears once this driver binds.
+		 * Register anyway, powered down: the camera then works with
+		 * the lens at rest and opening the lens reports the error.
+		 */
+		dev_warn(&client->dev, "lens does not answer: %d\n", ret);
+		pm_runtime_enable(&client->dev);
+		ret = v4l2_async_register_subdev(&dw9719->sd);
+		if (ret < 0) {
+			pm_runtime_disable(&client->dev);
+			goto err_cleanup_media;
+		}
+		return 0;
+	}
 	if (ret)
 		goto err_cleanup_media;
 
@@ -463,7 +484,7 @@ static DEFINE_RUNTIME_DEV_PM_OPS(dw9719_pm_ops, dw9719_suspend, dw9719_resume,
 static struct i2c_driver dw9719_i2c_driver = {
 	.driver = {
 		.name = "dw9719",
-		.pm = pm_sleep_ptr(&dw9719_pm_ops),
+		.pm = pm_ptr(&dw9719_pm_ops),
 		.of_match_table = dw9719_of_table,
 	},
 	.probe = dw9719_probe,
