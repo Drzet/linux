@@ -1085,4 +1085,21 @@
 &oneli_bluetooth {
 	max-speed = <3200000>;
 };
+
+/*
+ * QUP SE2 (gpio8 SDA, gpio9 SCL): the bus of the flip battery's BQ27426 gauge
+ * (0x55) and SGM41516D charger (0x6b), Motorola cape-oneli-common-overlay.dtsi.
+ * Deliberately no child nodes: no driver binds, so nothing writes to either
+ * chip and userspace sees no second battery. For the read-only oneli-packs.
+ * Pull-ups as in Motorola's active pin state.
+ */
+&i2c2 {
+	clock-frequency = <100000>;
+	status = "okay";
+};
+
+&qup_i2c2_data_clk {
+	drive-strength = <2>;
+	bias-pull-up;
+};
 #include "sm8475-motorola-oneli-sound.dtsi"
