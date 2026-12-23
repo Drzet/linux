@@ -17,7 +17,9 @@ allOf:
 
 properties:
   compatible:
-    const: cypress,tt21000
+    enum:
+      - cypress,tt21000
+      - parade,tma525b
 
   reg:
     maxItems: 1
