@@ -66,3 +66,53 @@
 		bias-pull-down;
 	};
 };
+
+/*
+ * Cover touch: Parade TMA525B. Bus, address, interrupt, reset and rails from
+ * MotorolaMobilityLLC/kernel-devicetree 90fa7be1, cape-oneli-touchscreen-overlay.dtsi.
+ * L2C and L3C are shared with the panel.
+ */
+&gpi_dma1 {
+	status = "okay";
+};
+&qupv3_id_1 {
+	status = "okay";
+};
+&i2c13 {
+	clock-frequency = <400000>;
+	status = "okay";
+	touchscreen@24 {
+		compatible = "parade,tma525b";
+		reg = <0x24>;
+		interrupts-extended = <&tlmm 85 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&tlmm 126 GPIO_ACTIVE_LOW>;
+		/*
+		 * The panel is mounted at 180 degrees, the digitizer is not. The
+		 * desktop turns touch with the picture, so turn it to match first.
+		 */
+		touchscreen-inverted-x;
+		touchscreen-inverted-y;
+		/* The size that the panel driver reports: KWin pairs them by it. */
+		touchscreen-x-mm = <57>;
+		touchscreen-y-mm = <41>;
+		vdd-supply = <&oneli_l3c>;
+		vddio-supply = <&oneli_l2c>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cover_touch_int>, <&cover_touch_reset>;
+	};
+};
+&tlmm {
+	/* [INFERRED] Motorola sets no pull here. */
+	cover_touch_int: cover-touch-int-state {
+		pins = "gpio85";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+	cover_touch_reset: cover-touch-reset-state {
+		pins = "gpio126";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
