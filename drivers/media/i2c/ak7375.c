@@ -36,6 +36,7 @@ struct ak73xx_chipdef {
 	 * I2C messages.
 	 */
 	u16 power_delay_us;
+	u16 active_delay_us;
 };
 
 static const struct ak73xx_chipdef ak7345_cdef = {
@@ -65,6 +66,22 @@ static const struct ak73xx_chipdef ak7375_cdef = {
 	.power_delay_us	= 10000,
 };
 
+/* Values as in Motorola's GPL driver for this chip (mot_dubai_ak7377a) */
+static const struct ak73xx_chipdef ak7377_cdef = {
+	.reg_position	= 0x0,
+	.reg_cont	= 0x2,
+	.shift_pos	= 4,	/* 12 bits position values, need to << 4 */
+	.mode_active	= 0x0,
+	.mode_standby	= 0x20,
+	.has_standby	= true,
+	.focus_pos_max	= 4095,
+	.focus_steps	= 1,
+	.ctrl_steps	= 64,
+	.ctrl_delay_us	= 1000,
+	.power_delay_us	= 20000,
+	.active_delay_us = 5000,
+};
+
 static const char * const ak7375_supply_names[] = {
 	"vdd",
 	"vio",
@@ -80,6 +97,7 @@ struct ak7375_device {
 
 	/* active or standby mode */
 	bool active;
+	bool in_use;
 };
 
 static inline struct ak7375_device *to_ak7375_vcm(struct v4l2_ctrl *ctrl)
@@ -114,36 +132,69 @@ static int ak7375_i2c_write(struct ak7375_device *ak7375,
 	return 0;
 }
 
+/*
+ * The lens is powered only while a position other than 0 is set. Opening the
+ * device alone does not power it: libcamera, and with it the desktop's media
+ * service, keeps every lens open for as long as it runs.
+ */
 static int ak7375_set_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct ak7375_device *dev_vcm = to_ak7375_vcm(ctrl);
 	const struct ak73xx_chipdef *cdef = dev_vcm->cdef;
+	int ret, val;
 
-	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE)
+	if (ctrl->id != V4L2_CID_FOCUS_ABSOLUTE)
+		return -EINVAL;
+
+	if (ctrl->val && !dev_vcm->in_use) {
+		ret = pm_runtime_resume_and_get(dev_vcm->sd.dev);
+		if (ret)
+			return ret;
+		dev_vcm->in_use = true;
+	}
+	if (!dev_vcm->in_use)
+		return 0;
+
+	if (ctrl->val)
 		return ak7375_i2c_write(dev_vcm, cdef->reg_position,
 					ctrl->val << cdef->shift_pos, 2);
 
-	return -EINVAL;
+	/* Back to rest in small steps, then off */
+	for (val = ctrl->cur.val; val > 0; val -= cdef->ctrl_steps) {
+		ak7375_i2c_write(dev_vcm, cdef->reg_position,
+				 val << cdef->shift_pos, 2);
+		usleep_range(cdef->ctrl_delay_us, cdef->ctrl_delay_us + 10);
+	}
+	dev_vcm->in_use = false;
+	pm_runtime_put(dev_vcm->sd.dev);
+
+	return 0;
 }
 
 static const struct v4l2_ctrl_ops ak7375_vcm_ctrl_ops = {
 	.s_ctrl = ak7375_set_ctrl,
 };
 
-static int ak7375_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
-{
-	return pm_runtime_resume_and_get(sd->dev);
-}
-
 static int ak7375_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
-	pm_runtime_put(sd->dev);
+	struct ak7375_device *dev_vcm = sd_to_ak7375_vcm(sd);
+
+	if (!v4l2_fh_is_singular(&fh->vfh))
+		return 0;
+
+	v4l2_ctrl_lock(dev_vcm->focus);
+	__v4l2_ctrl_s_ctrl(dev_vcm->focus, 0);
+	/* Still in use if the first position was refused */
+	if (dev_vcm->in_use) {
+		dev_vcm->in_use = false;
+		pm_runtime_put(sd->dev);
+	}
+	v4l2_ctrl_unlock(dev_vcm->focus);
 
 	return 0;
 }
 
 static const struct v4l2_subdev_internal_ops ak7375_int_ops = {
-	.open = ak7375_open,
 	.close = ak7375_close,
 };
 
@@ -309,8 +360,14 @@ static int __maybe_unused ak7375_vcm_resume(struct device *dev)
 			       cdef->mode_active, 1);
 	if (ret) {
 		dev_err(dev, "%s I2C failure: %d\n", __func__, ret);
+		regulator_bulk_disable(ARRAY_SIZE(ak7375_supply_names),
+				       ak7375_dev->supplies);
 		return ret;
 	}
+
+	/* The AK7377 refuses a position right after leaving standby */
+	if (cdef->active_delay_us)
+		usleep_range(cdef->active_delay_us, cdef->active_delay_us + 500);
 
 	for (val = ak7375_dev->focus->val % cdef->ctrl_steps;
 	     val <= ak7375_dev->focus->val;
@@ -331,6 +388,7 @@ static int __maybe_unused ak7375_vcm_resume(struct device *dev)
 static const struct of_device_id ak7375_of_table[] = {
 	{ .compatible = "asahi-kasei,ak7345", .data = &ak7345_cdef, },
 	{ .compatible = "asahi-kasei,ak7375", .data = &ak7375_cdef, },
+	{ .compatible = "asahi-kasei,ak7377", .data = &ak7377_cdef, },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, ak7375_of_table);
