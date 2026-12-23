@@ -404,6 +404,28 @@ static void dsi_mgr_bridge_mode_set(struct drm_bridge *bridge,
 		msm_dsi_host_set_display_mode(other_dsi->host, adjusted_mode);
 }
 
+/*
+ * A command mode panel that needs more lines than are visible: the hardware
+ * runs with all of them, user space sees the visible ones. The first visible
+ * line travels in hskew, which has no other use in command mode, to the planes.
+ */
+static bool dsi_mgr_bridge_mode_fixup(struct drm_bridge *bridge,
+				      const struct drm_display_mode *mode,
+				      struct drm_display_mode *adjusted_mode)
+{
+	struct msm_dsi *msm_dsi = dsi_mgr_get_dsi(dsi_mgr_bridge_get_id(bridge));
+	u32 lines[2];	/* first visible, all */
+
+	if (!msm_dsi_is_cmd_mode(msm_dsi) ||
+	    of_property_read_u32_array(msm_dsi->pdev->dev.of_node, "motorola,panel-lines", lines, 2))
+		return true;
+	if (lines[0] + mode->vdisplay > lines[1] || lines[1] > mode->vsync_start)
+		return false;
+	adjusted_mode->vdisplay = lines[1];
+	adjusted_mode->hskew = lines[0];
+	return true;
+}
+
 static enum drm_mode_status dsi_mgr_bridge_mode_valid(struct drm_bridge *bridge,
 						      const struct drm_display_info *info,
 						      const struct drm_display_mode *mode)
@@ -453,6 +475,7 @@ static const struct drm_bridge_funcs dsi_mgr_bridge_funcs = {
 	.attach = dsi_mgr_bridge_attach,
 	.atomic_pre_enable = dsi_mgr_bridge_pre_enable,
 	.atomic_post_disable = dsi_mgr_bridge_post_disable,
+	.mode_fixup = dsi_mgr_bridge_mode_fixup,
 	.mode_set = dsi_mgr_bridge_mode_set,
 	.mode_valid = dsi_mgr_bridge_mode_valid,
 };

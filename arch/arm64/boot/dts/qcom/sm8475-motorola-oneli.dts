@@ -779,6 +779,7 @@
 /* External scanout profile: transport must precede Display. */
 #include "sm8475-motorola-oneli-dp-transport.dtsi"
 #include "sm8475-motorola-oneli-dp-display.dtsi"
+#include "sm8475-motorola-oneli-cover.dtsi"
 
 /*
  * Experimental GPU enable (GPU1 fragment oneli-gpu-enable.dtsi). GPUCC,
