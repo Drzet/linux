@@ -568,6 +568,17 @@ config VIDEO_OV32C4C
 	  To compile this driver as a module, choose M here: the
 	  module will be called ov32c4c.
 
+config VIDEO_OV50A
+	tristate "OmniVision OV50A sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the OmniVision OV50A
+	  50 MP four-cell camera sensor, used at its binned sizes over a
+	  three trio MIPI C-PHY link.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called ov50a.
+
 config VIDEO_OV4689
 	tristate "OmniVision OV4689 sensor support"
 	depends on GPIOLIB
