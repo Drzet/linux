@@ -924,6 +924,9 @@ static int dpu_plane_split(struct drm_plane *plane,
 				new_plane_state->rotation);
 
 		pipe_cfg->dst_rect = new_plane_state->dst;
+		/* Hidden lines above the picture, see dsi_mgr_bridge_mode_fixup() */
+		if (mode->vdisplay > crtc_state->mode.vdisplay)
+			drm_rect_translate(&pipe_cfg->dst_rect, 0, mode->hskew);
 
 		DPU_DEBUG_PLANE(pdpu, "checking src " DRM_RECT_FMT
 				" vs clip window " DRM_RECT_FMT "\n",
