@@ -2387,12 +2387,40 @@ void msm_dsi_host_reset_phy(struct mipi_dsi_host *host)
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 
 	DBG("");
-	dsi_write(msm_host, REG_DSI_PHY_RESET, DSI_PHY_RESET_RESET);
+
+	/*
+	 * As Motorola's driver: the controller's clocks first, then the reset,
+	 * with bit 24. After a controller reset they are off, and the first PHY
+	 * reset after boot came before anything had turned them on.
+	 */
+	pm_runtime_get_sync(&msm_host->pdev->dev);
+	dsi_write(msm_host, REG_DSI_CLK_CTRL, DSI_CLK_CTRL_ENABLE_CLKS);
+	/* Clocks before the reset */
+	wmb();
+	dsi_write(msm_host, REG_DSI_PHY_RESET, BIT(24) | DSI_PHY_RESET_RESET);
 	/* Make sure fully reset */
 	wmb();
 	udelay(1000);
 	dsi_write(msm_host, REG_DSI_PHY_RESET, 0);
 	udelay(100);
+	pm_runtime_put(&msm_host->pdev->dev);
+}
+
+/*
+ * A command mode picture that the display controller never finished leaves this
+ * controller waiting for the missing lines. The next picture then supplies
+ * them, and every later one is shifted on the panel.
+ */
+void msm_dsi_host_recover(struct mipi_dsi_host *host)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+
+	mutex_lock(&msm_host->cmd_mutex);
+	if (msm_host->power_on && msm_host->enabled) {
+		dev_warn_ratelimited(&msm_host->pdev->dev, "link restarted after a lost picture\n");
+		dsi_sw_reset(msm_host);
+	}
+	mutex_unlock(&msm_host->cmd_mutex);
 }
 
 void msm_dsi_host_get_phy_clk_req(struct mipi_dsi_host *host,
