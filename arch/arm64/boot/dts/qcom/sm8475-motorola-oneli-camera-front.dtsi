@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 /*
- * Motorola razr 2022 (oneli): inner (selfie) camera. OPTIONAL, see
- * docs/handoffs/oneli-camera.md: CAMSS shows no camera at all while an
- * enabled sensor fails to probe, so this is a separate patch.
+ * Motorola razr 2022 (oneli): inner (selfie) camera.
  *
- * Source as in sm8475-motorola-oneli-camera.dtsi (front_main). I2C address
- * and the four lane D-PHY link are [INFERRED] from Motorola's driver for the
- * same sensor on another phone; confirm with camfacts.py before building.
+ * Source as in sm8475-motorola-oneli-camera.dtsi (front_main). Address and
+ * four lane D-PHY link as in oneli's stock sensor file.
  * Stock feeds 19.2 MHz MCLK. The published tables are for 24 MHz, so 24 MHz
  * is used here.
  */

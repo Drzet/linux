@@ -30,7 +30,7 @@
 		vin1-supply = <&oneli_s12b>;
 		vin2-supply = <&oneli_bobc>;
 
-		/* LDO5 and LDO6 (main camera stabiliser and lens) stay off */
+		/* LDO5 (main camera stabiliser) stays off */
 		regulators {
 			oneli_cam_uw_dvdd: ldo1 {
 				regulator-name = "oneli-cam-uw-dvdd";
