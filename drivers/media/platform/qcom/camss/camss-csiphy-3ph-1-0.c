@@ -1283,6 +1283,34 @@ static const struct csiphy_lane_regs lane_regs_sm8450_cphy_3876[] = {
 };
 
 /* up to 2100 Msym/s per trio */
+static const struct csiphy_lane_regs lane_regs_sm8450_cphy_4560[] = {
+	{0x0270, 0x00, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x0274, 0x03, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x0278, 0x2E, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x0288, 0x20, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x028C, 0x30, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x026C, 0x3D, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x0290, 0x02, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x0214, 0x00, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x108C, 0x00, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x0670, 0x00, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x0674, 0x03, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x0678, 0x2E, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x0688, 0x20, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x068C, 0x30, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x066C, 0x3D, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x0690, 0x02, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x0614, 0x00, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x0A70, 0x00, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x0A74, 0x03, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x0A78, 0x2E, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x0A88, 0x20, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x0A8C, 0x30, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x0A6C, 0x3D, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x0A90, 0x02, 0, CSIPHY_DEFAULT_PARAMS},
+	{0x0A14, 0x00, 0, CSIPHY_DEFAULT_PARAMS},
+};
+
 static const struct csiphy_lane_regs lane_regs_sm8450_cphy_4788[] = {
 	{0x0270, 0x00, 0, CSIPHY_DEFAULT_PARAMS},
 	{0x0274, 0x03, 0, CSIPHY_DEFAULT_PARAMS},
@@ -1345,6 +1373,11 @@ static const struct csiphy_data_rate_regs data_rate_regs_sm8450_cphy[] = {
 		.bandwidth = 3876000000ULL,
 		.regs = lane_regs_sm8450_cphy_3876,
 		.array_size = ARRAY_SIZE(lane_regs_sm8450_cphy_3876),
+	},
+	{
+		.bandwidth = 4560000000ULL,
+		.regs = lane_regs_sm8450_cphy_4560,
+		.array_size = ARRAY_SIZE(lane_regs_sm8450_cphy_4560),
 	},
 	{
 		.bandwidth = 4788000000ULL,
