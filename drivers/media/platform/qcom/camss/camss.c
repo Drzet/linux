@@ -5062,6 +5062,14 @@ static const struct parent_dev_ops vfe_parent_dev_ops = {
 };
 
 /*
+ * The media device appears only after every sensor in the device tree has
+ * bound, so one that does not answer hides all others. This leaves it out.
+ */
+static unsigned int csiphy_ports = ~0U;
+module_param(csiphy_ports, uint, 0444);
+MODULE_PARM_DESC(csiphy_ports, "Bit mask of the CSIPHY ports to use (default: all)");
+
+/*
  * camss_parse_endpoint_node - Parse port endpoint node
  * @dev: CAMSS device
  * @ep: Device endpoint to be parsed
@@ -5135,6 +5143,15 @@ static int camss_parse_ports(struct camss *camss)
 
 	fwnode_graph_for_each_endpoint(fwnode, ep) {
 		struct camss_async_subdev *csd;
+		struct fwnode_endpoint fep;
+
+		ret = fwnode_graph_parse_endpoint(ep, &fep);
+		if (ret < 0)
+			goto err_cleanup;
+		if (fep.port < 32 && !(csiphy_ports & BIT(fep.port))) {
+			dev_info(dev, "sensor on CSIPHY%u left out\n", fep.port);
+			continue;
+		}
 
 		csd = v4l2_async_nf_add_fwnode_remote(&camss->notifier, ep,
 						      typeof(*csd));
