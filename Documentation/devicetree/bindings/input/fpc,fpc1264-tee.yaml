@@ -29,6 +29,12 @@ properties:
     maxItems: 1
     description: Sensor event interrupt.
 
+  irq-gpios:
+    maxItems: 1
+    description:
+      The interrupt line as a GPIO. Needed to read its level, an edge interrupt
+      does not show a finger that is already on the sensor.
+
   vdd-supply:
     description: Sensor power supply.
 
