@@ -141,12 +141,16 @@ static int boe269_unprepare(struct drm_panel *panel)
  * Motorola's horizontal front porch of 44 gives 394 Mbit/s per lane and 14.6 ms
  * per picture, which leaves little time in 16.7 ms (44 per second measured).
  * 238 gives 480 Mbit/s, 12.0 ms for all 600 lines and 60 per second.
+ *
+ * The panel is 55 x 39 mm. The touch controller reports whole points per mm, 14
+ * is the nearest and makes it 57 x 41. KWin pairs a touchscreen with the screen
+ * of the same size, so both say 57 x 41.
  */
 static const struct drm_display_mode boe269_mode = {
 	.clock = (800 + 238 + 12 + 32) * (600 + 8 + 4 + 4) * 60 / 1000,
 	.hdisplay = 800, .hsync_start = 1038, .hsync_end = 1050, .htotal = 1082,
 	.vdisplay = 573, .vsync_start = 608, .vsync_end = 612, .vtotal = 616,
-	.width_mm = 55, .height_mm = 39, .type = DRM_MODE_TYPE_DRIVER,
+	.width_mm = 57, .height_mm = 41, .type = DRM_MODE_TYPE_DRIVER,
 };
 
 static int boe269_get_modes(struct drm_panel *p, struct drm_connector *conn)
