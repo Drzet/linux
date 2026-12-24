@@ -538,9 +538,10 @@ static int _dpu_rm_dsc_alloc(struct dpu_rm *rm,
 		if (pp_idx < 0)
 			return -ENAVAIL;
 
+		/* An odd pingpong needs an odd DSC: try the next one */
 		ret = _dpu_rm_pingpong_dsc_check(dsc_idx, pp_idx);
 		if (ret)
-			return -ENAVAIL;
+			continue;
 
 		global_state->dsc_to_crtc_id[dsc_idx] = crtc_id;
 		num_dsc++;
