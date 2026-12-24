@@ -95,6 +95,7 @@ static u64 _dpu_core_perf_calc_clk(const struct dpu_perf_cfg *perf_cfg,
 	struct drm_plane *plane;
 	struct dpu_plane_state *pstate;
 	struct drm_display_mode *mode;
+	struct drm_encoder *encoder;
 	u64 mode_clk;
 
 	mode = &state->adjusted_mode;
@@ -107,6 +108,19 @@ static u64 _dpu_core_perf_calc_clk(const struct dpu_perf_cfg *perf_cfg,
 			continue;
 
 		mode_clk = max(pstate->plane_clk, mode_clk);
+	}
+
+	/*
+	 * A command mode picture is sent in one go after the panel's TE signal
+	 * and must be out well before the next one. At the plain pixel rate it
+	 * takes the whole refresh period and every other TE is missed. Aim for
+	 * two thirds of the period.
+	 */
+	drm_for_each_encoder_mask(encoder, crtc->dev, state->encoder_mask) {
+		if (dpu_encoder_is_dsi_cmd_mode(encoder)) {
+			mode_clk = mult_frac(mode_clk, 3, 2);
+			break;
+		}
 	}
 
 	return dpu_core_perf_adjusted_mode_clk(mode_clk, perf_cfg);
