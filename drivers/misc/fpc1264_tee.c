@@ -18,21 +18,24 @@
 #include <linux/poll.h>
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
+#include <linux/uaccess.h>
+#include <uapi/misc/fpc1020_tee.h>
 
 struct fpc1264_tee {
 	struct kref refcount;
 	struct device *dev;
 	struct gpio_desc *reset;
+	struct gpio_desc *irq_gpio;	/* optional: the level of the IRQ line */
 	struct regulator *vdd;
 	struct miscdevice miscdev;
 	struct mutex lock;
 	wait_queue_head_t irq_wait;
 	atomic_t irq_count;
+	atomic_t irq_unread;
 	unsigned int users;
 	int irq;
 	bool powered;
 	bool irq_enabled;
-	bool irq_pending;
 	bool removed;
 };
 
@@ -83,7 +86,8 @@ static int fpc1264_tee_power_on(struct fpc1264_tee *data)
 	usleep_range(10000, 12000);
 	gpiod_set_value_cansleep(data->reset, 0);
 	msleep(20);
-	WRITE_ONCE(data->irq_pending, false);
+	/* The edge of this reset is nobody's event. */
+	atomic_set(&data->irq_unread, 0);
 	if (!data->irq_enabled) {
 		enable_irq(data->irq);
 		data->irq_enabled = true;
@@ -96,7 +100,7 @@ static irqreturn_t fpc1264_tee_irq(int irq, void *ptr)
 	struct fpc1264_tee *data = ptr;
 
 	atomic_inc(&data->irq_count);
-	WRITE_ONCE(data->irq_pending, true);
+	atomic_inc(&data->irq_unread);
 	wake_up_interruptible(&data->irq_wait);
 	return IRQ_HANDLED;
 }
@@ -135,6 +139,55 @@ static int fpc1264_tee_release(struct inode *inode, struct file *file)
 	return ret;
 }
 
+/* Number of interrupts since the last read. Waits unless O_NONBLOCK. */
+static ssize_t fpc1264_tee_read(struct file *file, char __user *buf, size_t len,
+				loff_t *ppos)
+{
+	struct fpc1264_tee *data = file->private_data;
+	u32 count;
+	int ret;
+
+	if (len < sizeof(count))
+		return -EINVAL;
+	while (!(count = atomic_xchg(&data->irq_unread, 0))) {
+		if (file->f_flags & O_NONBLOCK)
+			return -EAGAIN;
+		ret = wait_event_interruptible(data->irq_wait,
+					       atomic_read(&data->irq_unread) ||
+					       READ_ONCE(data->removed));
+		if (ret)
+			return ret;
+		if (READ_ONCE(data->removed))
+			return -ENODEV;
+	}
+	return copy_to_user(buf, &count, sizeof(count)) ? -EFAULT : sizeof(count);
+}
+
+static long fpc1264_tee_ioctl(struct file *file, unsigned int cmd,
+			      unsigned long arg)
+{
+	struct fpc1264_tee *data = file->private_data;
+	int level;
+
+	if (cmd != FPC1020_IOC_RESET && cmd != FPC1020_IOC_IRQ_LEVEL)
+		return -ENOTTY;
+	mutex_lock(&data->lock);
+	if (data->removed)
+		level = -ENODEV;
+	else if (!data->powered)
+		level = -EPIPE;
+	else if (!data->irq_gpio)
+		level = -EOPNOTSUPP;
+	else
+		level = cmd == FPC1020_IOC_RESET ? fpc1264_tee_power_on(data) : 0;
+	if (!level)
+		level = gpiod_get_value_cansleep(data->irq_gpio);
+	mutex_unlock(&data->lock);
+	if (level < 0)
+		return level;
+	return put_user((u32)level, (u32 __user *)arg);
+}
+
 static __poll_t fpc1264_tee_poll(struct file *file, poll_table *wait)
 {
 	struct fpc1264_tee *data = file->private_data;
@@ -142,16 +195,18 @@ static __poll_t fpc1264_tee_poll(struct file *file, poll_table *wait)
 	poll_wait(file, &data->irq_wait, wait);
 	if (READ_ONCE(data->removed))
 		return EPOLLERR | EPOLLHUP;
-	if (xchg(&data->irq_pending, false))
-		return EPOLLIN | EPOLLRDNORM;
-	return 0;
+	/* Stays readable until read() takes the count. */
+	return atomic_read(&data->irq_unread) ? EPOLLIN | EPOLLRDNORM : 0;
 }
 
 static const struct file_operations fpc1264_tee_fops = {
 	.owner = THIS_MODULE,
 	.open = fpc1264_tee_open,
 	.release = fpc1264_tee_release,
+	.read = fpc1264_tee_read,
 	.poll = fpc1264_tee_poll,
+	.unlocked_ioctl = fpc1264_tee_ioctl,
+	.compat_ioctl = compat_ptr_ioctl,
 	.llseek = noop_llseek,
 };
 
@@ -198,6 +253,7 @@ static int fpc1264_tee_probe(struct platform_device *pdev)
 	mutex_init(&data->lock);
 	init_waitqueue_head(&data->irq_wait);
 	atomic_set(&data->irq_count, 0);
+	atomic_set(&data->irq_unread, 0);
 	platform_set_drvdata(pdev, data);
 
 	data->vdd = devm_regulator_get(dev, "vdd");
@@ -206,6 +262,9 @@ static int fpc1264_tee_probe(struct platform_device *pdev)
 	data->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(data->reset))
 		return dev_err_probe(dev, PTR_ERR(data->reset), "Failed to get reset GPIO\n");
+	data->irq_gpio = devm_gpiod_get_optional(dev, "irq", GPIOD_IN);
+	if (IS_ERR(data->irq_gpio))
+		return dev_err_probe(dev, PTR_ERR(data->irq_gpio), "Failed to get IRQ GPIO\n");
 	data->irq = platform_get_irq(pdev, 0);
 	if (data->irq < 0)
 		return data->irq;
