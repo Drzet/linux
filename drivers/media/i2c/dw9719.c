@@ -90,6 +90,7 @@ struct dw9719_device {
 	u32 mode_low_bits;
 	u32 sac_mode;
 	u32 vcm_freq;
+	bool in_use;
 
 	struct dw9719_v4l2_ctrls {
 		struct v4l2_ctrl_handler handler;
@@ -233,28 +234,42 @@ static int dw9719_t_focus_abs(struct dw9719_device *dw9719, s32 value)
 	return cci_write(dw9719->regmap, reg, value, NULL);
 }
 
+/*
+ * The lens is powered only while a position other than 0 is set. Opening the
+ * device alone does not power it: libcamera, and with it the desktop's media
+ * service, keeps every lens open for as long as it runs.
+ */
 static int dw9719_set_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct dw9719_device *dw9719 = container_of(ctrl->handler,
 						    struct dw9719_device,
 						    ctrls.handler);
-	int ret;
+	int ret, val;
 
-	/* Only apply changes to the controls if the device is powered up */
-	if (!pm_runtime_get_if_in_use(dw9719->dev))
+	if (ctrl->id != V4L2_CID_FOCUS_ABSOLUTE)
+		return -EINVAL;
+
+	if (ctrl->val && !dw9719->in_use) {
+		ret = pm_runtime_resume_and_get(dw9719->dev);
+		if (ret)
+			return ret;
+		dw9719->in_use = true;
+	}
+	if (!dw9719->in_use)
 		return 0;
 
-	switch (ctrl->id) {
-	case V4L2_CID_FOCUS_ABSOLUTE:
-		ret = dw9719_t_focus_abs(dw9719, ctrl->val);
-		break;
-	default:
-		ret = -EINVAL;
+	if (ctrl->val)
+		return dw9719_t_focus_abs(dw9719, ctrl->val);
+
+	/* Back to rest in small steps, then off */
+	for (val = ctrl->cur.val; val > 0; val -= DW9719_CTRL_STEPS) {
+		dw9719_t_focus_abs(dw9719, val);
+		usleep_range(DW9719_CTRL_DELAY_US, DW9719_CTRL_DELAY_US + 10);
 	}
+	dw9719->in_use = false;
+	pm_runtime_put_autosuspend(dw9719->dev);
 
-	pm_runtime_put(dw9719->dev);
-
-	return ret;
+	return 0;
 }
 
 static const struct v4l2_ctrl_ops dw9719_ctrl_ops = {
@@ -308,20 +323,26 @@ err_power_down:
 	return ret;
 }
 
-static int dw9719_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
-{
-	return pm_runtime_resume_and_get(sd->dev);
-}
-
 static int dw9719_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
-	pm_runtime_put_autosuspend(sd->dev);
+	struct dw9719_device *dw9719 = to_dw9719_device(sd);
+
+	if (!v4l2_fh_is_singular(&fh->vfh))
+		return 0;
+
+	v4l2_ctrl_lock(dw9719->ctrls.focus);
+	__v4l2_ctrl_s_ctrl(dw9719->ctrls.focus, 0);
+	/* Still in use if the first position was refused */
+	if (dw9719->in_use) {
+		dw9719->in_use = false;
+		pm_runtime_put_autosuspend(sd->dev);
+	}
+	v4l2_ctrl_unlock(dw9719->ctrls.focus);
 
 	return 0;
 }
 
 static const struct v4l2_subdev_internal_ops dw9719_internal_ops = {
-	.open = dw9719_open,
 	.close = dw9719_close,
 };
 

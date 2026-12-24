@@ -97,6 +97,7 @@ struct ak7375_device {
 
 	/* active or standby mode */
 	bool active;
+	bool in_use;
 };
 
 static inline struct ak7375_device *to_ak7375_vcm(struct v4l2_ctrl *ctrl)
@@ -131,36 +132,69 @@ static int ak7375_i2c_write(struct ak7375_device *ak7375,
 	return 0;
 }
 
+/*
+ * The lens is powered only while a position other than 0 is set. Opening the
+ * device alone does not power it: libcamera, and with it the desktop's media
+ * service, keeps every lens open for as long as it runs.
+ */
 static int ak7375_set_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct ak7375_device *dev_vcm = to_ak7375_vcm(ctrl);
 	const struct ak73xx_chipdef *cdef = dev_vcm->cdef;
+	int ret, val;
 
-	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE)
+	if (ctrl->id != V4L2_CID_FOCUS_ABSOLUTE)
+		return -EINVAL;
+
+	if (ctrl->val && !dev_vcm->in_use) {
+		ret = pm_runtime_resume_and_get(dev_vcm->sd.dev);
+		if (ret)
+			return ret;
+		dev_vcm->in_use = true;
+	}
+	if (!dev_vcm->in_use)
+		return 0;
+
+	if (ctrl->val)
 		return ak7375_i2c_write(dev_vcm, cdef->reg_position,
 					ctrl->val << cdef->shift_pos, 2);
 
-	return -EINVAL;
+	/* Back to rest in small steps, then off */
+	for (val = ctrl->cur.val; val > 0; val -= cdef->ctrl_steps) {
+		ak7375_i2c_write(dev_vcm, cdef->reg_position,
+				 val << cdef->shift_pos, 2);
+		usleep_range(cdef->ctrl_delay_us, cdef->ctrl_delay_us + 10);
+	}
+	dev_vcm->in_use = false;
+	pm_runtime_put(dev_vcm->sd.dev);
+
+	return 0;
 }
 
 static const struct v4l2_ctrl_ops ak7375_vcm_ctrl_ops = {
 	.s_ctrl = ak7375_set_ctrl,
 };
 
-static int ak7375_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
-{
-	return pm_runtime_resume_and_get(sd->dev);
-}
-
 static int ak7375_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 {
-	pm_runtime_put(sd->dev);
+	struct ak7375_device *dev_vcm = sd_to_ak7375_vcm(sd);
+
+	if (!v4l2_fh_is_singular(&fh->vfh))
+		return 0;
+
+	v4l2_ctrl_lock(dev_vcm->focus);
+	__v4l2_ctrl_s_ctrl(dev_vcm->focus, 0);
+	/* Still in use if the first position was refused */
+	if (dev_vcm->in_use) {
+		dev_vcm->in_use = false;
+		pm_runtime_put(sd->dev);
+	}
+	v4l2_ctrl_unlock(dev_vcm->focus);
 
 	return 0;
 }
 
 static const struct v4l2_subdev_internal_ops ak7375_int_ops = {
-	.open = ak7375_open,
 	.close = ak7375_close,
 };
 
