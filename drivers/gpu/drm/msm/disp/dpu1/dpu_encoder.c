@@ -636,6 +636,17 @@ bool dpu_encoder_use_dsc_merge(struct drm_encoder *drm_enc)
 }
 
 /**
+ * dpu_encoder_is_dsi_cmd_mode - true for a DSI command mode output
+ * @drm_enc: Pointer to previously created drm encoder structure
+ */
+bool dpu_encoder_is_dsi_cmd_mode(struct drm_encoder *drm_enc)
+{
+	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);
+
+	return dpu_enc->disp_info.intf_type == INTF_DSI && dpu_enc->disp_info.is_cmd_mode;
+}
+
+/**
  * dpu_encoder_get_dsc_config - get DSC config for the DPU encoder
  *   This helper function is used by physical encoder to get DSC config
  *   used for this encoder.
