@@ -190,6 +190,12 @@ static int ov50a_set_ctrl(struct v4l2_ctrl *ctrl)
 		cci_write(ov50a->regmap, OV50A_REG_TEST_PATTERN2,
 			  ctrl->val ? OV50A_TEST_PATTERN_ON : 0, &ret);
 		break;
+	case V4L2_CID_LINK_FREQ:
+	case V4L2_CID_PIXEL_RATE:
+	case V4L2_CID_HBLANK:
+		/* Read only, they follow the mode. Nothing to write */
+		ret = 0;
+		break;
 	default:
 		ret = -EINVAL;
 		break;
