@@ -810,6 +810,7 @@
 #include "sm8475-motorola-oneli-dp-transport.dtsi"
 #include "sm8475-motorola-oneli-dp-display.dtsi"
 #include "sm8475-motorola-oneli-cover.dtsi"
+#include "sm8475-motorola-oneli-inner.dtsi"
 
 /*
  * Experimental GPU enable (GPU1 fragment oneli-gpu-enable.dtsi). GPUCC,
