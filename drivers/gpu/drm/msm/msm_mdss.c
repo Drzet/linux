@@ -11,8 +11,10 @@
 #include <linux/irqchip.h>
 #include <linux/irqdesc.h>
 #include <linux/irqchip/chained_irq.h>
+#include <linux/of.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
 #include <linux/reset.h>
 
@@ -478,6 +480,20 @@ static int mdss_probe(struct platform_device *pdev)
 		return PTR_ERR(mdss);
 
 	platform_set_drvdata(pdev, mdss);
+
+	/*
+	 * On SM8475 the display clock is stuck at the bootloader's setting: the
+	 * clock driver cannot park it ("rcg didn't update its configuration").
+	 * Pictures take twice as long and the panels do not answer. One power-off
+	 * of the MDSS domain clears it: suspend once now, the first user powers
+	 * it back on.
+	 */
+	if (of_machine_is_compatible("qcom,sm8475")) {
+		dev_pm_genpd_release_boot_on(dev);
+		ret = pm_runtime_get_sync(dev);
+		pm_runtime_put_sync(dev);
+		dev_info(dev, "released from the bootloader's state: %d\n", ret);
+	}
 
 	/*
 	 * MDP5/DPU based devices don't have a flat hierarchy. There is a top
