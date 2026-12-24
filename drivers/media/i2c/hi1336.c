@@ -369,7 +369,7 @@ static int hi1336_enable_streams(struct v4l2_subdev *sd,
 	cci_write(hi1336->regmap, HI1336_REG_MODE_SELECT, HI1336_MODE_STREAMING, &ret);
 	if (ret) {
 		dev_err(hi1336->dev, "failed to start streaming: %d\n", ret);
-		pm_runtime_put_autosuspend(hi1336->dev);
+		pm_runtime_put_sync(hi1336->dev);
 	}
 
 	return ret;
@@ -388,7 +388,11 @@ static int hi1336_disable_streams(struct v4l2_subdev *sd,
 	/* As the vendor drivers do after changing the stream state */
 	fsleep(10 * USEC_PER_MSEC);
 
-	pm_runtime_put_autosuspend(hi1336->dev);
+	/*
+	 * Off at once: a start without a power cycle in between often gives no
+	 * frames, and then every further start fails until the sensor was off.
+	 */
+	pm_runtime_put_sync(hi1336->dev);
 
 	return ret;
 }
@@ -735,8 +739,6 @@ static int hi1336_probe(struct i2c_client *client)
 		goto err_pm;
 	}
 
-	pm_runtime_set_autosuspend_delay(dev, 1000);
-	pm_runtime_use_autosuspend(dev);
 	pm_runtime_idle(dev);
 
 	return 0;
@@ -764,7 +766,6 @@ static void hi1336_remove(struct i2c_client *client)
 	v4l2_subdev_cleanup(sd);
 	media_entity_cleanup(&sd->entity);
 	v4l2_ctrl_handler_free(sd->ctrl_handler);
-	pm_runtime_dont_use_autosuspend(hi1336->dev);
 	pm_runtime_disable(hi1336->dev);
 	if (!pm_runtime_status_suspended(hi1336->dev)) {
 		hi1336_power_off(hi1336->dev);
