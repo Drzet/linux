@@ -82,3 +82,42 @@
 		bias-pull-down;
 	};
 };
+
+/*
+ * Inner touch: Goodix GT9916. Bus, address, interrupt, reset and range from
+ * MotorolaMobilityLLC/kernel-devicetree 90fa7be1, cape-oneli-touchscreen-overlay.dtsi.
+ * Its L13C is replaced by L11C in cape-oneli-pvt-overlay.dts (board 0xC000).
+ * L11C and L12C are shared with the panel. The wrapper and its DMA controller
+ * are enabled in the board file, for I2C5.
+ */
+&i2c4 {
+	clock-frequency = <400000>;
+	status = "okay";
+	touchscreen@5d {
+		compatible = "goodix,gt9916";
+		reg = <0x5d>;
+		interrupts-extended = <&tlmm 21 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&tlmm 20 GPIO_ACTIVE_LOW>;
+		avdd-supply = <&oneli_l11c>;
+		vddio-supply = <&oneli_l12c>;
+		/* 8 points per pixel. The size is the panel's: KWin pairs them by it. */
+		touchscreen-size-x = <8640>;
+		touchscreen-size-y = <19200>;
+		touchscreen-x-mm = <69>;
+		touchscreen-y-mm = <154>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&inner_touch_pins>;
+	};
+};
+&qup_i2c4_data_clk {
+	drive-strength = <2>;
+	bias-pull-up;
+};
+&tlmm {
+	inner_touch_pins: inner-touch-state {
+		pins = "gpio20", "gpio21";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+};
