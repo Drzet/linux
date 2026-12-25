@@ -44,6 +44,9 @@ struct nt37701a {
 	struct gpio_desc *vio_en, *vci_en, *reset;
 	unsigned int starts;
 	bool awake;	/* running since the bootloader or the last start */
+	bool started;	/* takes brightness commands */
+	bool bl_failed;
+	bool bl_first;	/* first start: no brightness above 0 so far */
 };
 
 static const struct regulator_bulk_data nt37701a_supplies[] = {
@@ -184,6 +187,7 @@ static int nt37701a_unprepare(struct drm_panel *panel)
 	struct nt37701a *c = to_nt37701a(panel);
 	struct mipi_dsi_multi_context dctx = { .dsi = c->dsi };
 
+	c->started = false;
 	c->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 	mipi_dsi_dcs_set_display_off_multi(&dctx);
 	mipi_dsi_dcs_enter_sleep_mode_multi(&dctx);
@@ -209,6 +213,9 @@ static int nt37701a_prepare(struct drm_panel *panel)
 			break;
 		nt37701a_unprepare(panel);
 	}
+	c->started = !ret;
+	if (!c->starts)
+		c->bl_first = true;
 	/* The first start is the difficult one, and a failure must not go unseen */
 	if (!c->starts++ || try > 1 || !answers)
 		dev_info(&c->dsi->dev, "inner panel start %u: %s at attempt %d\n", c->starts,
@@ -243,6 +250,7 @@ static const struct drm_panel_funcs nt37701a_funcs = {
 static int nt37701a_bl(struct backlight_device *bl)
 {
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
+	struct nt37701a *c = mipi_dsi_get_drvdata(dsi);
 	u16 level = backlight_get_brightness(bl);
 	int ret;
 
@@ -252,6 +260,23 @@ static int nt37701a_bl(struct backlight_device *bl)
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 	ret = mipi_dsi_dcs_set_display_brightness_large(dsi, level);
 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+
+	/* While the panel is off the DSI host refuses, and nobody misses the light */
+	if (!c->started)
+		return ret < 0 ? ret : 0;
+
+	/*
+	 * The panel starts with brightness 0. If this command is lost, it is
+	 * black and still answers "on". Only errors that the DSI host sees are
+	 * known here, the panel does not confirm the command.
+	 */
+	if (ret < 0)
+		dev_err_ratelimited(&dsi->dev, "inner panel brightness %u NOT sent: %d\n", level, ret);
+	else if (c->bl_failed || c->bl_first)
+		dev_info(&dsi->dev, "inner panel brightness %u sent\n", level);
+	c->bl_failed = ret < 0;
+	if (!ret && level)
+		c->bl_first = false;
 	return ret < 0 ? ret : 0;
 }
 
