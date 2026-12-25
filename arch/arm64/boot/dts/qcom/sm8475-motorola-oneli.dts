@@ -1084,3 +1084,4 @@
 &oneli_bluetooth {
 	max-speed = <3200000>;
 };
+#include "sm8475-motorola-oneli-sound.dtsi"
