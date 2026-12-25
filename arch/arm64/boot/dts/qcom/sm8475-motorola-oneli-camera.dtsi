@@ -84,7 +84,13 @@
 	};
 };
 
+/*
+ * Only the second bus (GPIO208/209) is used. sm8450.dtsi also claims the pins
+ * of the first one, and GPIO115 is the fold line here.
+ */
 &cci1 {
+	pinctrl-0 = <&cci3_default>;
+	pinctrl-1 = <&cci3_sleep>;
 	status = "okay";
 };
 
