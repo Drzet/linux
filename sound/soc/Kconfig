@@ -31,11 +31,11 @@ config SND_SOC_GENERIC_DMAENGINE_PCM
 	select SND_DMAENGINE_PCM
 
 config SND_SOC_COMPRESS
-	bool
+	bool "Support for compressed streams"
 	select SND_COMPRESS_OFFLOAD
 
 config SND_SOC_TOPOLOGY
-	bool
+	bool "Support for loading a topology"
 	select SND_DYNAMIC_MINORS
 
 config SND_SOC_TOPOLOGY_BUILD
