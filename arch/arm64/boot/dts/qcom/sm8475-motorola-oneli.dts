@@ -708,6 +708,14 @@
 	};
 };
 
+/*
+ * Linux can read this counter. Without allow-set-time or an offset cell the
+ * driver cannot set it, so it does not show the date on its own.
+ */
+&pmk8350_rtc {
+	status = "okay";
+};
+
 &pm8350c_gpios {
 	oneli_eusb2_reset_n: eusb2-reset-n-state {
 		pins = "gpio7";
