@@ -64,6 +64,12 @@ struct msm_gpu_funcs {
 	void (*flush)(struct msm_gpu *gpu, struct msm_ringbuffer *ring);
 	irqreturn_t (*irq)(struct msm_gpu *irq);
 	struct msm_ringbuffer *(*active_ring)(struct msm_gpu *gpu);
+
+	/**
+	 * @failed_switch: Optional, the ring that a failed preemption was
+	 * switching to, or NULL if no preemption has failed
+	 */
+	struct msm_ringbuffer *(*failed_switch)(struct msm_gpu *gpu);
 	void (*recover)(struct msm_gpu *gpu);
 	void (*destroy)(struct msm_gpu *gpu);
 #if defined(CONFIG_DEBUG_FS) || defined(CONFIG_DEV_COREDUMP)
