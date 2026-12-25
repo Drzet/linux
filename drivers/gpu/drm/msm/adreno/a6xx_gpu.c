@@ -2301,6 +2301,18 @@ static struct msm_ringbuffer *a6xx_active_ring(struct msm_gpu *gpu)
 	return a6xx_gpu->cur_ring;
 }
 
+static struct msm_ringbuffer *a6xx_failed_switch(struct msm_gpu *gpu)
+{
+	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
+	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
+
+	/* Only a reset leaves this state, so next_ring does not change under us */
+	if (atomic_read(&a6xx_gpu->preempt_state) != PREEMPT_FAULTED)
+		return NULL;
+
+	return a6xx_gpu->next_ring;
+}
+
 static void a6xx_destroy(struct msm_gpu *gpu)
 {
 	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
@@ -2874,6 +2886,7 @@ const struct adreno_gpu_funcs a7xx_gpu_funcs = {
 		.recover = a6xx_recover,
 		.submit = a7xx_submit,
 		.active_ring = a6xx_active_ring,
+		.failed_switch = a6xx_failed_switch,
 		.irq = a6xx_irq,
 		.destroy = a6xx_destroy,
 #if defined(CONFIG_DRM_MSM_GPU_STATE)
