@@ -140,8 +140,8 @@
 
 		lens-focus = <&oneli_cam_uw_lens>;
 		orientation = <1>;
-		/* Stock roll 90; to be confirmed against a picture */
-		rotation = <90>;
+		/* Stock roll 90 gives a preview that is upside down in Linux */
+		rotation = <270>;
 
 		port {
 			oneli_cam_uw_out: endpoint {
