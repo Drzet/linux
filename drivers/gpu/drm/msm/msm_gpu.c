@@ -436,6 +436,7 @@ find_submit(struct msm_ringbuffer *ring, uint32_t fence)
 }
 
 static void retire_submits(struct msm_gpu *gpu);
+static void hangcheck_timer_reset(struct msm_gpu *gpu);
 
 static void get_comm_cmdline(struct msm_gem_submit *submit, char **comm, char **cmd)
 {
@@ -468,6 +469,7 @@ static void recover_worker(struct kthread_work *work)
 	struct msm_drm_private *priv = dev->dev_private;
 	struct msm_gem_submit *submit;
 	struct msm_ringbuffer *cur_ring = gpu->funcs->active_ring(gpu);
+	struct msm_ringbuffer *next_ring = NULL;
 	char *comm = NULL, *cmd = NULL;
 	unsigned int noreclaim_flag;
 	struct task_struct *task;
@@ -480,11 +482,31 @@ static void recover_worker(struct kthread_work *work)
 	submit = find_submit(cur_ring, cur_ring->memptrs->fence + 1);
 
 	/*
-	 * If the submit retired while we were waiting for the worker to run,
-	 * or waiting to acquire the gpu lock, then nothing more to do.
+	 * If a preemption did not complete, the current ring may be empty and
+	 * the submit waits in the ring that the GPU was switching to.
 	 */
-	if (!submit)
-		goto out_unlock;
+	if (gpu->funcs->failed_switch)
+		next_ring = gpu->funcs->failed_switch(gpu);
+
+	if (!submit && next_ring) {
+		cur_ring = next_ring;
+		submit = find_submit(cur_ring, cur_ring->memptrs->fence + 1);
+	}
+
+	/*
+	 * If the submit retired while we were waiting for the worker to run,
+	 * or waiting to acquire the gpu lock, then nothing more to do. Unless
+	 * a preemption failed: only a reset makes the next one possible.
+	 */
+	if (!submit) {
+		if (!next_ring)
+			goto out_unlock;
+
+		DRM_DEV_ERROR(dev->dev, "%s: failed preemption to rb %d, no submit waits\n",
+			      gpu->name, next_ring->id);
+		pm_runtime_get_sync(&gpu->pdev->dev);
+		goto reset;
+	}
 
 	/* Increment the fault counts */
 	submit->queue->faults++;
@@ -534,6 +556,7 @@ static void recover_worker(struct kthread_work *work)
 	kfree(cmd);
 	kfree(comm);
 
+reset:
 	/*
 	 * Update all the rings with the latest and greatest fence.. this
 	 * needs to happen after msm_rd_dump_submit() to ensure that the
@@ -548,8 +571,17 @@ static void recover_worker(struct kthread_work *work)
 		 * For the current (faulting?) ring/submit advance the fence by
 		 * one more to clear the faulting submit
 		 */
-		if (ring == cur_ring)
+		if (ring == cur_ring && !next_ring)
 			ring->memptrs->fence = ++fence;
+
+		/*
+		 * After a failed preemption the GPU may still be running, and
+		 * the submit may have completed by now. Then the next one must
+		 * not be cleared in its place.
+		 */
+		if (ring == cur_ring && next_ring && submit &&
+		    fence_before(fence, submit->seqno))
+			ring->memptrs->fence = fence = submit->seqno;
 
 		msm_update_fence(ring->fctx, fence);
 	}
@@ -581,6 +613,10 @@ static void recover_worker(struct kthread_work *work)
 		}
 		spin_unlock_irqrestore(&ring->submit_lock, flags);
 	}
+
+	/* The hangcheck watched the old ring and may have stopped */
+	if (next_ring)
+		hangcheck_timer_reset(gpu);
 
 	pm_runtime_put(&gpu->pdev->dev);
 

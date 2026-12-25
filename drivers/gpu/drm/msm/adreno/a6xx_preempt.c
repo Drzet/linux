@@ -154,6 +154,13 @@ void a6xx_preempt_hw_init(struct msm_gpu *gpu)
 	/* Enable the GMEM save/restore feature for preemption */
 	gpu_write(gpu, REG_A6XX_RB_CONTEXT_SWITCH_GMEM_SAVE_RESTORE_ENABLE, 0x1);
 
+	/*
+	 * A preemption that never completed left its target and its keepalive
+	 * vote behind. The vote survives if the GMU did not lose power.
+	 */
+	a6xx_gpu->next_ring = NULL;
+	a6xx_preempt_keepalive_vote(gpu, false);
+
 	/* Reset the preemption state */
 	set_preempt_state(a6xx_gpu, PREEMPT_NONE);
 
