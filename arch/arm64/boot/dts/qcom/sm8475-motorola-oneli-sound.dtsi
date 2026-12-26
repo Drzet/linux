@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Built-in sound: two WSA8835 loudspeakers on SoundWire and three digital
+ * microphones on the VA macro, as on sm8450-hdk. The link for DisplayPort is
+ * in sm8475-motorola-oneli-dp-display.dtsi.
+ * Enable pins: Motorola's files for board C000 (PVT). Tried on one phone.
+ */
+&apps_rsc {
+	regulators-1 {
+		/* Microphones. Stock asks for exactly 1.8 V, its regulator would allow 3.008 V. */
+		oneli_l6c: ldo6 {
+			regulator-name = "oneli-l6c-microphones";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+};
+
+&tlmm {
+	oneli_spkr_top_en: oneli-spkr-top-en-state {
+		pins = "gpio1";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+
+	oneli_spkr_bottom_en: oneli-spkr-bottom-en-state {
+		pins = "gpio88";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+};
+
+&lpass_tlmm {
+	status = "okay";
+
+	oneli_dmic01: oneli-dmic01-state {
+		clk-pins {
+			pins = "gpio6";
+			function = "dmic1_clk";
+			drive-strength = <8>;
+			bias-disable;
+			output-high;
+		};
+
+		data-pins {
+			pins = "gpio7";
+			function = "dmic1_data";
+			bias-disable;
+			input-enable;
+		};
+	};
+
+	oneli_dmic23: oneli-dmic23-state {
+		clk-pins {
+			pins = "gpio8";
+			function = "dmic2_clk";
+			drive-strength = <8>;
+			bias-disable;
+			output-high;
+		};
+
+		data-pins {
+			pins = "gpio9";
+			function = "dmic2_data";
+			bias-disable;
+			input-enable;
+		};
+	};
+
+	oneli_dmic45: oneli-dmic45-state {
+		clk-pins {
+			pins = "gpio12";
+			function = "dmic3_clk";
+			drive-strength = <8>;
+			bias-disable;
+			output-high;
+		};
+
+		data-pins {
+			pins = "gpio13";
+			function = "dmic3_data";
+			bias-disable;
+			input-enable;
+		};
+	};
+};
+
+/* One microphone per pair, read on inputs 1, 3 and 5. */
+&vamacro {
+	pinctrl-0 = <&oneli_dmic01>, <&oneli_dmic23>, <&oneli_dmic45>;
+	pinctrl-names = "default";
+	vdd-micb-supply = <&oneli_l6c>;
+	qcom,dmic-sample-rate = <2400000>;
+	status = "okay";
+};
+
+&wsamacro {
+	status = "okay";
+};
+
+/*
+ * The ports are fixed, so that each side keeps its own with compander and
+ * boost off. That keeps the gain fixed: there is no speaker protection.
+ */
+&swr0 {
+	status = "okay";
+
+	spkr_left: speaker@0,1 {
+		compatible = "sdw10217020200";
+		reg = <0 1>;
+		pinctrl-0 = <&oneli_spkr_top_en>;
+		pinctrl-names = "default";
+		powerdown-gpios = <&tlmm 1 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&oneli_s10b>;
+		qcom,port-mapping = <1 2 3 7>;
+		sound-name-prefix = "SpkrLeft";
+		#sound-dai-cells = <0>;
+		#thermal-sensor-cells = <0>;
+	};
+
+	spkr_right: speaker@0,2 {
+		compatible = "sdw10217020200";
+		reg = <0 2>;
+		pinctrl-0 = <&oneli_spkr_bottom_en>;
+		pinctrl-names = "default";
+		powerdown-gpios = <&tlmm 88 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&oneli_s10b>;
+		qcom,port-mapping = <4 5 6 8>;
+		sound-name-prefix = "SpkrRight";
+		#sound-dai-cells = <0>;
+		#thermal-sensor-cells = <0>;
+	};
+};
+
+&sound {
+	audio-routing = "SpkrLeft IN", "WSA_SPK1 OUT",
+			"SpkrRight IN", "WSA_SPK2 OUT",
+			"VA DMIC1", "vdd-micb",
+			"VA DMIC3", "vdd-micb",
+			"VA DMIC5", "vdd-micb";
+
+	wsa-dai-link {
+		link-name = "WSA Playback";
+
+		cpu {
+			sound-dai = <&q6apmbedai WSA_CODEC_DMA_RX_0>;
+		};
+
+		codec {
+			sound-dai = <&spkr_left>, <&spkr_right>, <&swr0 0>, <&wsamacro 0>;
+		};
+
+		platform {
+			sound-dai = <&q6apm>;
+		};
+	};
+
+	va-dai-link {
+		link-name = "VA Capture";
+
+		cpu {
+			sound-dai = <&q6apmbedai VA_CODEC_DMA_TX_0>;
+		};
+
+		codec {
+			sound-dai = <&vamacro 0>;
+		};
+
+		platform {
+			sound-dai = <&q6apm>;
+		};
+	};
+};
