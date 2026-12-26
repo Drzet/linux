@@ -72,6 +72,7 @@
 
 &gcc {
 	compatible = "qcom,sm8475-gcc";
+	power-domains = <&rpmhpd RPMHPD_CX>;
 };
 
 &gpucc {
@@ -94,16 +95,41 @@
 	compatible = "qcom,sm8475-tlmm", "qcom,sm8450-tlmm";
 };
 
+/*
+ * Core voltage for each clock step, levels from Motorola's gcc-waipio.c with its
+ * cape changes. Same two steps as before, in the order of clock-names.
+ */
 &ufs_mem_hc {
-	freq-table-hz =
-		<75000000 850000000>,
-		<0 0>,
-		<0 0>,
-		<75000000 850000000>,
-		<75000000 850000000>,
-		<0 0>,
-		<0 0>,
-		<0 0>;
+	/delete-property/ freq-table-hz;
+	operating-points-v2 = <&ufs_opp_table>;
+
+	ufs_opp_table: opp-table {
+		compatible = "operating-points-v2";
+
+		opp-75000000 {
+			opp-hz = /bits/ 64 <75000000>,
+				 /bits/ 64 <0>,
+				 /bits/ 64 <0>,
+				 /bits/ 64 <75000000>,
+				 /bits/ 64 <0>,
+				 /bits/ 64 <0>,
+				 /bits/ 64 <0>,
+				 /bits/ 64 <0>;
+			required-opps = <&rpmhpd_opp_low_svs>;
+		};
+
+		opp-850000000 {
+			opp-hz = /bits/ 64 <850000000>,
+				 /bits/ 64 <0>,
+				 /bits/ 64 <0>,
+				 /bits/ 64 <850000000>,
+				 /bits/ 64 <0>,
+				 /bits/ 64 <0>,
+				 /bits/ 64 <0>,
+				 /bits/ 64 <0>;
+			required-opps = <&rpmhpd_opp_turbo_l1>;
+		};
+	};
 };
 
 /* The baseline driver has an SM8475-specific USB3/DP PHY match. */
