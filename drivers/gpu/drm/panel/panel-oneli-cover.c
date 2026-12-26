@@ -9,6 +9,7 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
 #include <video/mipi_display.h>
@@ -31,6 +32,8 @@ struct boe269 {
 	struct regulator_bulk_data *supplies;
 	struct gpio_desc *vio_en, *vci_en, *reset;
 	enum drm_panel_orientation orientation;
+	struct mutex lock;	/* brightness against start and stop */
+	bool started;	/* takes brightness commands */
 };
 
 static const struct regulator_bulk_data boe269_supplies[] = {
@@ -115,6 +118,9 @@ static int boe269_prepare(struct drm_panel *panel)
 	int ret = boe269_start(c);
 
 	answers = !ret && boe269_answers(c);
+	mutex_lock(&c->lock);
+	c->started = !ret;
+	mutex_unlock(&c->lock);
 	return ret;
 }
 
@@ -123,6 +129,10 @@ static int boe269_unprepare(struct drm_panel *panel)
 	struct boe269 *c = to_boe269(panel);
 	struct mipi_dsi_multi_context dctx = { .dsi = c->dsi };
 
+	/* Waits for a brightness command on its way and lets no further one through */
+	mutex_lock(&c->lock);
+	c->started = false;
+	mutex_unlock(&c->lock);
 	mipi_dsi_dcs_set_display_off_multi(&dctx);
 	mipi_dsi_msleep(&dctx, 35);
 	mipi_dsi_dcs_enter_sleep_mode_multi(&dctx);
@@ -172,10 +182,17 @@ static const struct drm_panel_funcs boe269_funcs = {
 
 static int boe269_bl(struct backlight_device *bl)
 {
+	struct mipi_dsi_device *dsi = bl_get_data(bl);
+	struct boe269 *c = mipi_dsi_get_drvdata(dsi);
 	const u8 level = backlight_get_brightness(bl);
 	const u8 cmd[] = { MIPI_DCS_SET_DISPLAY_BRIGHTNESS, level };	/* 8 bit on this panel */
-	ssize_t ret = mipi_dsi_dcs_write_buffer(bl_get_data(bl), cmd, sizeof(cmd));
+	ssize_t ret;
 
+	/* As in the inner panel's driver: nothing is sent while the panel is off */
+	guard(mutex)(&c->lock);
+	if (!c->started)
+		return 0;
+	ret = mipi_dsi_dcs_write_buffer(dsi, cmd, sizeof(cmd));
 	return ret < 0 ? ret : 0;
 }
 
@@ -204,6 +221,7 @@ static int boe269_probe(struct mipi_dsi_device *dsi)
 	ret = drm_of_get_panel_orientation(dev->of_node, &c->orientation);
 	if (ret)
 		return ret;
+	mutex_init(&c->lock);
 	c->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, c);
 	dsi->lanes = 2;

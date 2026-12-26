@@ -10,6 +10,7 @@
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
 #include <video/mipi_display.h>
@@ -44,6 +45,7 @@ struct nt37701a {
 	struct gpio_desc *vio_en, *vci_en, *reset;
 	unsigned int starts;
 	bool left_on;	/* lit and powered by the bootloader, not yet switched off */
+	struct mutex lock;	/* brightness against start and stop */
 	bool started;	/* takes brightness commands */
 	bool bl_failed;
 	bool bl_first;	/* first start: no brightness above 0 so far */
@@ -179,7 +181,10 @@ static int nt37701a_unprepare(struct drm_panel *panel)
 	struct nt37701a *c = to_nt37701a(panel);
 	struct mipi_dsi_multi_context dctx = { .dsi = c->dsi };
 
+	/* Waits for a brightness command on its way and lets no further one through */
+	mutex_lock(&c->lock);
 	c->started = false;
+	mutex_unlock(&c->lock);
 	c->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 	mipi_dsi_dcs_set_display_off_multi(&dctx);
 	mipi_dsi_dcs_enter_sleep_mode_multi(&dctx);
@@ -232,9 +237,11 @@ static int nt37701a_prepare(struct drm_panel *panel)
 			break;
 		nt37701a_unprepare(panel);
 	}
+	mutex_lock(&c->lock);
 	c->started = !ret;
 	if (!c->starts)
 		c->bl_first = true;
+	mutex_unlock(&c->lock);
 	/* The first start is the difficult one, and a failure must not go unseen */
 	if (!c->starts++ || try > 1 || !answers)
 		dev_info(&c->dsi->dev, "inner panel start %u: %s at attempt %d\n", c->starts,
@@ -273,16 +280,22 @@ static int nt37701a_bl(struct backlight_device *bl)
 	u16 level = backlight_get_brightness(bl);
 	int ret;
 
+	/*
+	 * Nothing is sent while the panel is off or being started or stopped. A
+	 * command at that moment keeps the clocks of the link in use, and the next
+	 * start can fail (seen on diting). When the panel is on, the DRM core sends
+	 * the brightness that is set by then.
+	 */
+	guard(mutex)(&c->lock);
+	if (!c->started)
+		return 0;
+
 	/* Motorola's lowest level is 9. 0 stays 0 = black. */
 	if (level)
 		level = max_t(u16, level, 9);
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 	ret = mipi_dsi_dcs_set_display_brightness_large(dsi, level);
 	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
-
-	/* While the panel is off the DSI host refuses, and nobody misses the light */
-	if (!c->started)
-		return ret < 0 ? ret : 0;
 
 	/*
 	 * The panel starts with brightness 0. If this command is lost, it is
@@ -328,6 +341,7 @@ static int nt37701a_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(c->reset))
 		return dev_err_probe(dev, PTR_ERR(c->reset), "reset\n");
 	c->left_on = true;
+	mutex_init(&c->lock);
 	c->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, c);
 
