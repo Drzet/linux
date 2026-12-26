@@ -2508,6 +2508,7 @@ static u32 ufs_qcom_freq_to_gear_speed(struct ufs_hba *hba, unsigned long freq)
 
 	unipro_freq = ufs_qcom_opp_freq_to_clk_freq(hba, freq, "core_clk_unipro");
 	switch (unipro_freq) {
+	case 850000000:	/* SM8475, limited below to what the device can do */
 	case 403000000:
 		gear = UFS_HS_G5;
 		break;
