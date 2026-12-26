@@ -43,7 +43,7 @@ struct nt37701a {
 	struct regulator_bulk_data *supplies;
 	struct gpio_desc *vio_en, *vci_en, *reset;
 	unsigned int starts;
-	bool awake;	/* running since the bootloader or the last start */
+	bool left_on;	/* lit and powered by the bootloader, not yet switched off */
 	bool started;	/* takes brightness commands */
 	bool bl_failed;
 	bool bl_first;	/* first start: no brightness above 0 so far */
@@ -83,7 +83,6 @@ static void nt37701a_power_off(struct nt37701a *c)
 	gpiod_set_value_cansleep(c->vci_en, 0);
 	usleep_range(3000, 4000);
 	gpiod_set_value_cansleep(c->vio_en, 0);
-	c->awake = false;
 	regulator_bulk_disable(ARRAY_SIZE(nt37701a_supplies), c->supplies);
 }
 
@@ -119,13 +118,6 @@ static int nt37701a_start(struct nt37701a *c)
 	usleep_range(1000, 1100);
 	gpiod_set_value_cansleep(c->reset, 0);
 	usleep_range(11000, 12000);
-	/*
-	 * A panel that was reset while awake ignores "exit sleep" for 120 ms:
-	 * status 0x0c, black and no TE signal. The bootloader leaves it awake.
-	 */
-	if (c->awake)
-		msleep(120);
-	c->awake = true;
 
 	c->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 	mipi_dsi_dcs_write_seq_multi(&dctx, 0x5f, 0x80);
@@ -198,6 +190,27 @@ static int nt37701a_unprepare(struct drm_panel *panel)
 }
 
 /*
+ * The bootloader leaves the panel lit. A reset alone does not bring it back to
+ * the state after power-on: its first start then either ignored "exit sleep"
+ * (status 0x0c), or answered 0x9c and stayed dark. After a full power-off it
+ * always came up. So the first start begins with one, as every later start does.
+ */
+static int nt37701a_first_off(struct nt37701a *c)
+{
+	/* Takes over what the bootloader switched on, so that it can go off */
+	int ret = regulator_bulk_enable(ARRAY_SIZE(nt37701a_supplies), c->supplies);
+
+	if (ret)
+		return ret;
+	nt37701a_unprepare(&c->panel);
+	/* Nothing is known about the charge that is left, and this happens once */
+	msleep(50);
+	c->left_on = false;
+	dev_info(&c->dsi->dev, "inner panel was on from the bootloader, switched off once\n");
+	return 0;
+}
+
+/*
  * One more try with the power off in between, then the answer is only reported:
  * failing here would not help the other screens.
  */
@@ -205,6 +218,12 @@ static int nt37701a_prepare(struct drm_panel *panel)
 {
 	struct nt37701a *c = to_nt37701a(panel);
 	int ret, try;
+
+	if (c->left_on) {
+		ret = nt37701a_first_off(c);
+		if (ret)
+			return ret;
+	}
 
 	for (try = 1; ; try++) {
 		ret = nt37701a_start(c);
@@ -308,7 +327,7 @@ static int nt37701a_probe(struct mipi_dsi_device *dsi)
 	c->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
 	if (IS_ERR(c->reset))
 		return dev_err_probe(dev, PTR_ERR(c->reset), "reset\n");
-	c->awake = true;
+	c->left_on = true;
 	c->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, c);
 
