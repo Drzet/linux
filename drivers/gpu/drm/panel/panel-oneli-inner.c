@@ -33,9 +33,9 @@ MODULE_PARM_DESC(answers, "Read-only: the panel answered at its last start");
  * So the panel keeps Motorola's QP ranges whatever the PPS says. 1 also agrees
  * with everything that the start sequence writes to register 0x91.
  */
-static uint dsc_table = 1;
+static uint dsc_table = 3;
 module_param(dsc_table, uint, 0644);
-MODULE_PARM_DESC(dsc_table, "0 = VESA, garbled, 1 = Motorola's ranges (default), 2 = Motorola's ranges and first line offset. Used from the next start of the panel");
+MODULE_PARM_DESC(dsc_table, "0 = VESA, garbled, 1 = Motorola's ranges for NT37703 and later, lines through text, 2 = 1 and first line offset, 3 = Motorola's ranges for NT37701A (default). Used from the next start of the panel");
 
 struct nt37701a {
 	struct drm_panel panel;
@@ -62,11 +62,19 @@ static const struct regulator_bulk_data nt37701a_supplies[] = {
 /* Motorola's sde_dsc_helper.c, DSC 1.1, 10 bit at 8 bits per pixel. */
 static int nt37701a_motorola_dsc(struct drm_dsc_config *dsc)
 {
-	static const s8 rc[DSC_NUM_BUF_RANGES][3] = {	/* min, max, offset */
+	/* min, max, offset. The panel decodes with ranges of its own and never reads ours, they must be the same */
+	static const s8 nt37703[DSC_NUM_BUF_RANGES][3] = {
 		{ 0, 8, 2 }, { 4, 8, 0 }, { 5, 9, 0 }, { 5, 10, -2 }, { 7, 11, -4 },
 		{ 7, 11, -6 }, { 7, 11, -8 }, { 7, 12, -8 }, { 7, 13, -8 }, { 8, 14, -10 },
 		{ 9, 14, -10 }, { 9, 15, -10 }, { 9, 15, -12 }, { 12, 16, -12 }, { 16, 17, -12 },
 	};
+	/* VESA's before SCR 1, but 8 in place of 4 as the first maximum */
+	static const s8 nt37701a[DSC_NUM_BUF_RANGES][3] = {
+		{ 0, 8, 2 }, { 4, 8, 0 }, { 5, 9, 0 }, { 5, 10, -2 }, { 7, 11, -4 },
+		{ 7, 11, -6 }, { 7, 11, -8 }, { 7, 12, -8 }, { 7, 13, -8 }, { 7, 14, -10 },
+		{ 9, 15, -10 }, { 9, 16, -12 }, { 9, 17, -12 }, { 11, 17, -12 }, { 17, 19, -12 },
+	};
+	const s8 (*rc)[3] = dsc_table == 3 ? nt37701a : nt37703;
 
 	for (int i = 0; i < DSC_NUM_BUF_RANGES; i++) {
 		dsc->rc_range_params[i].range_min_qp = rc[i][0];
