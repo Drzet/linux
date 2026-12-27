@@ -1093,3 +1093,9 @@
 	bias-pull-up;
 };
 #include "sm8475-motorola-oneli-sound.dtsi"
+
+#include "sm8475-motorola-oneli-flip.dtsi"
+
+&flip_charger {
+	status = "okay";
+};

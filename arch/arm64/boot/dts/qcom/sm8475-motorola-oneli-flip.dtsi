@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Review fragment only. No include in the board or override of status. */
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+&tlmm {
+	flip_irq_default: flip-irq-state {
+		pins = "gpio51";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		input-enable;
+	};
+};
+
+&pm8350c_gpios {
+	/* Assert physical CE_N high at provider registration, before I2C.
+	 * Including this fragment changes pin state even with no charger.
+	 */
+	pinctrl-names = "default";
+	pinctrl-0 = <&flip_ce_default>;
+
+	flip_ce_default: flip-ce-state {
+		pins = "gpio2";
+		function = "normal";
+		power-source = <0>;
+		qcom,drive-strength = <2>;
+		bias-disable;
+		input-disable;
+		output-high;
+	};
+};
+
+&pm8350b_gpios {
+	flip_load_default: flip-load-state {
+		pins = "gpio1", "gpio3";
+		function = "normal";
+		power-source = <0>;
+		qcom,drive-strength = <2>;
+		bias-disable;
+		input-disable;
+		output-low;
+	};
+};
+
+&i2c2 {
+	flip_charger: charger@6b {
+		compatible = "motorola,oneli-flip";
+		reg = <0x6b>;
+		#cooling-cells = <2>;
+		constant-charge-current-max-microamp = <300000>;
+		#thermal-sensor-cells = <0>;
+		/* The driver reserves the companion gauge at 0x55. */
+		pinctrl-names = "default";
+		pinctrl-0 = <&flip_load_default &flip_irq_default>;
+		charge-enable-gpios = <&pm8350c_gpios 2 GPIO_ACTIVE_LOW>;
+		low-load-gpios = <&pm8350b_gpios 1 GPIO_ACTIVE_HIGH>;
+		high-load-gpios = <&pm8350b_gpios 3 GPIO_ACTIVE_HIGH>;
+		interrupts-extended = <&tlmm 51 IRQ_TYPE_EDGE_FALLING>;
+		status = "disabled";
+	};
+};
+
+/ {
+	thermal-zones {
+		flip-pack-thermal {
+			thermal-sensors = <&flip_charger>;
+			polling-delay = <1000>;
+			polling-delay-passive = <1000>;
+
+			trips {
+				flip_trip1: pack-trip-1 {
+					temperature = <36000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+				flip_trip2: pack-trip-2 {
+					temperature = <39000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+				flip_trip3: pack-trip-3 {
+					temperature = <42000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+				flip_trip4: pack-trip-4 {
+					temperature = <45000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+			};
+
+			cooling-maps {
+				map1 {
+					trip = <&flip_trip1>;
+					cooling-device = <&flip_charger 1 1>;
+				};
+				map2 {
+					trip = <&flip_trip2>;
+					cooling-device = <&flip_charger 2 2>;
+				};
+				map3 {
+					trip = <&flip_trip3>;
+					cooling-device = <&flip_charger 3 3>;
+				};
+				map4 {
+					trip = <&flip_trip4>;
+					cooling-device = <&flip_charger 4 4>;
+				};
+			};
+		};
+	};
+};
