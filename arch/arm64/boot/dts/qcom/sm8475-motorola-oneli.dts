@@ -1006,3 +1006,4 @@
 	drive-strength = <2>;
 	bias-pull-up;
 };
+#include "sm8475-motorola-oneli-sound.dtsi"
