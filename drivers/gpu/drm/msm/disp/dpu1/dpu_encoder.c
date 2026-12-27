@@ -2101,6 +2101,12 @@ void dpu_encoder_prepare_for_kickoff(struct drm_encoder *drm_enc)
 		for (i = 0; i < dpu_enc->num_phys_encs; i++) {
 			dpu_encoder_helper_hw_reset(dpu_enc->phys_encs[i]);
 		}
+		if (dpu_enc->disp_info.intf_type == INTF_DSI && dpu_enc->disp_info.is_cmd_mode) {
+			struct msm_drm_private *priv = drm_enc->dev->dev_private;
+
+			for (i = 0; i < dpu_enc->disp_info.num_of_h_tiles; i++)
+				msm_dsi_recover(priv->kms->dsi[dpu_enc->disp_info.h_tile_instance[i]]);
+		}
 	}
 
 	if (dpu_enc->dsc)

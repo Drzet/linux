@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-2.0-only
+&apps_rsc {
+	regulators-1 {
+		vdd-l3-l4-l5-l7-l13-supply = <&oneli_bobc>;
+		oneli_l2c: ldo2 {
+			regulator-name = "oneli-l2c-cover-io";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+		oneli_l3c: ldo3 {
+			regulator-name = "oneli-l3c-cover-vci";
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+};
+&dispcc {
+	clocks = <&rpmhcc RPMH_CXO_CLK>, <&rpmhcc RPMH_CXO_CLK_A>,
+		 <&gcc GCC_DISP_AHB_CLK>, <&sleep_clk>,
+		 <0>, <0>,
+		 <&mdss_dsi1_phy DSI_BYTE_PLL_CLK>, <&mdss_dsi1_phy DSI_PIXEL_PLL_CLK>,
+		 <&usb_1_qmpphy QMP_USB43DP_DP_LINK_CLK>,
+		 <&usb_1_qmpphy QMP_USB43DP_DP_VCO_DIV_CLK>,
+		 <0>, <0>, <0>, <0>, <0>, <0>;
+};
+&mdss_dsi1_phy {
+	compatible = "qcom,sm8475-dsi-phy-4nm";
+	vdds-supply = <&oneli_l5b>;
+	status = "okay";
+};
+&mdss_dsi1 {
+	vdda-supply = <&oneli_l10c>;
+	/* First visible line, lines the panel needs */
+	motorola,panel-lines = <16 600>;
+	status = "okay";
+	panel@0 {
+		compatible = "motorola,oneli-boe-269";
+		reg = <0>;
+		vddio-supply = <&oneli_l2c>;
+		vci-supply = <&oneli_l3c>;
+		vio-enable-gpios = <&tlmm 128 GPIO_ACTIVE_HIGH>;
+		vci-enable-gpios = <&tlmm 127 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 123 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cover_te>;
+		rotation = <180>;
+		port {
+			cover_in: endpoint {
+				remote-endpoint = <&mdss_dsi1_out>;
+			};
+		};
+	};
+};
+&mdss_dsi1_out {
+	remote-endpoint = <&cover_in>;
+	data-lanes = <0 1>;
+	qcom,te-source = "mdp_vsync_s";
+};
+&tlmm {
+	cover_te: cover-te-state {
+		pins = "gpio87";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+};

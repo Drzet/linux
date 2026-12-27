@@ -5,6 +5,11 @@
 
 #include "dsi.h"
 
+void msm_dsi_recover(struct msm_dsi *msm_dsi)
+{
+	msm_dsi_host_recover(msm_dsi->host);
+}
+
 bool msm_dsi_is_cmd_mode(struct msm_dsi *msm_dsi)
 {
 	unsigned long host_flags = msm_dsi_host_get_mode_flags(msm_dsi->host);
