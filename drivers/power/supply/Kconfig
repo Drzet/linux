@@ -873,6 +873,17 @@ config CHARGER_S2M
 	  devices provide USB power supply information and also required
 	  for USB OTG role switching.
 
+config CHARGER_ONELI_FLIP
+	tristate "Motorola Oneli paired flip pack (experimental)"
+	depends on I2C && OF && GPIOLIB && ARCH_QCOM && THERMAL_OF
+	depends on m
+	help
+	  Board-specific SGM41516D, BQ27426 and pack switches.
+	  Requires exclusive access to both chips. Conflicts with the
+	  userspace flip monitor. This module controls battery power
+	  paths and cannot guarantee a safe stop on a host stall.
+	  Leave disabled unless separately reviewed for this board.
+
 config CHARGER_SGM41542
 	tristate "SGM41542 charger driver"
 	depends on I2C
