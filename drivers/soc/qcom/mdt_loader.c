@@ -182,6 +182,130 @@ static bool qcom_mdt_bins_are_split(const struct firmware *fw)
 	return false;
 }
 
+/*
+ * Split segment files are named <name>.bNN, built by overwriting the "mdt"
+ * suffix in place with a two-digit index. Refuse images whose program header
+ * count would need a third digit rather than write past the copied name.
+ */
+#define QCOM_MDT_MAX_SPLIT_SEGMENTS	100
+
+/* QSEE applications may use ELF64 MDTs; keep the remoteproc ELF32 path above. */
+static bool qcom_mdt_image64_valid(const struct firmware *fw)
+{
+	const struct elf64_hdr *ehdr;
+	size_t phend;
+
+	if (fw->size < sizeof(*ehdr))
+		return false;
+
+	ehdr = (const struct elf64_hdr *)fw->data;
+	if (memcmp(ehdr->e_ident, ELFMAG, SELFMAG) ||
+	    ehdr->e_ident[EI_CLASS] != ELFCLASS64 ||
+	    ehdr->e_ident[EI_DATA] != ELFDATA2LSB ||
+	    ehdr->e_phentsize != sizeof(struct elf64_phdr) ||
+	    ehdr->e_phnum > QCOM_MDT_MAX_SPLIT_SEGMENTS)
+		return false;
+
+	phend = size_add(size_mul(ehdr->e_phnum, sizeof(struct elf64_phdr)),
+			 ehdr->e_phoff);
+	return phend <= fw->size;
+}
+
+static const struct elf64_phdr *qcom_mdt_image64_phdrs(const struct firmware *fw)
+{
+	const struct elf64_hdr *ehdr = (const struct elf64_hdr *)fw->data;
+
+	return (const struct elf64_phdr *)(fw->data + ehdr->e_phoff);
+}
+
+static bool qcom_mdt_image64_is_split(const struct firmware *fw)
+{
+	const struct elf64_hdr *ehdr = (const struct elf64_hdr *)fw->data;
+	const struct elf64_phdr *phdrs = qcom_mdt_image64_phdrs(fw);
+	int i;
+
+	for (i = 0; i < ehdr->e_phnum; i++) {
+		if (!phdrs[i].p_filesz)
+			continue;
+		if (phdrs[i].p_offset > fw->size ||
+		    phdrs[i].p_filesz > fw->size - phdrs[i].p_offset)
+			return true;
+	}
+
+	return false;
+}
+
+static ssize_t qcom_mdt_image64_size(const struct firmware *fw)
+{
+	const struct elf64_hdr *ehdr = (const struct elf64_hdr *)fw->data;
+	const struct elf64_phdr *phdrs = qcom_mdt_image64_phdrs(fw);
+	size_t size = fw->size;
+	int i;
+
+	if (!qcom_mdt_image64_is_split(fw))
+		return size;
+
+	for (i = 0; i < ehdr->e_phnum; i++) {
+		if (phdrs[i].p_filesz > SSIZE_MAX - size)
+			return -EFBIG;
+		size += phdrs[i].p_filesz;
+	}
+
+	return size;
+}
+
+static ssize_t qcom_mdt_image64_read(struct device *dev,
+				     const struct firmware *fw,
+				     const char *fw_name,
+				     void *mem, size_t mem_size)
+{
+	const struct elf64_hdr *ehdr = (const struct elf64_hdr *)fw->data;
+	const struct elf64_phdr *phdrs = qcom_mdt_image64_phdrs(fw);
+	const struct firmware *seg_fw;
+	char *seg_name;
+	size_t off = fw->size;
+	ssize_t required;
+	int i, ret;
+
+	required = qcom_mdt_image64_size(fw);
+	if (required < 0)
+		return required;
+	if (mem_size < required)
+		return -ENOSPC;
+
+	memcpy(mem, fw->data, fw->size);
+	if (!qcom_mdt_image64_is_split(fw))
+		return fw->size;
+
+	if (strlen(fw_name) < 4)
+		return -EINVAL;
+	seg_name = kstrdup(fw_name, GFP_KERNEL);
+	if (!seg_name)
+		return -ENOMEM;
+
+	for (i = 0; i < ehdr->e_phnum; i++) {
+		if (!phdrs[i].p_filesz)
+			continue;
+		sprintf(seg_name + strlen(fw_name) - 3, "b%02d", i);
+		ret = request_firmware_into_buf(&seg_fw, seg_name, dev,
+						mem + off, phdrs[i].p_filesz);
+		if (ret)
+			goto out;
+		if (seg_fw->size != phdrs[i].p_filesz) {
+			release_firmware(seg_fw);
+			ret = -EINVAL;
+			goto out;
+		}
+		release_firmware(seg_fw);
+		off += phdrs[i].p_filesz;
+	}
+
+	ret = off;
+out:
+	kfree(seg_name);
+	return ret;
+}
+
 /**
  * qcom_mdt_get_image_size() - size of the image as one contiguous blob
  * @fw:		firmware object for the mdt file
@@ -204,6 +328,9 @@ ssize_t qcom_mdt_get_image_size(const struct firmware *fw)
 	size_t size;
 	int i;
 
+	if (qcom_mdt_image64_valid(fw))
+		return qcom_mdt_image64_size(fw);
+
 	if (!mdt_header_valid(fw))
 		return -EINVAL;
 
@@ -213,6 +340,9 @@ ssize_t qcom_mdt_get_image_size(const struct firmware *fw)
 
 	ehdr = (struct elf32_hdr *)fw->data;
 	phdrs = (struct elf32_phdr *)(fw->data + ehdr->e_phoff);
+
+	if (ehdr->e_phnum > QCOM_MDT_MAX_SPLIT_SEGMENTS)
+		return -EINVAL;
 
 	size = fw->size;
 
@@ -262,6 +392,9 @@ ssize_t qcom_mdt_read_image(struct device *dev, const struct firmware *fw,
 	size_t off;
 	ssize_t ret;
 	int i;
+
+	if (qcom_mdt_image64_valid(fw))
+		return qcom_mdt_image64_read(dev, fw, fw_name, mem, mem_size);
 
 	ret = qcom_mdt_get_image_size(fw);
 	if (ret < 0)
