@@ -552,6 +552,7 @@
 	fingerprint {
 		compatible = "fpc,fpc1020";
 		interrupts-extended = <&tlmm 40 IRQ_TYPE_EDGE_RISING>;
+		irq-gpios = <&tlmm 40 GPIO_ACTIVE_HIGH>;
 		reset-gpios = <&tlmm 42 GPIO_ACTIVE_LOW>;
 		vdd-supply = <&oneli_l9c>;
 		pinctrl-0 = <&oneli_fp_irq>, <&oneli_fp_rst>;
