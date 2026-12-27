@@ -10,6 +10,7 @@
  *                Alistair Francis <alistair@alistair23.me>
  */
 
+#include <linux/bitfield.h>
 #include <linux/crc-itu-t.h>
 #include <linux/delay.h>
 #include <linux/device.h>
@@ -39,6 +40,18 @@
 #define HID_OUTPUT_GET_SYSINFO_SIZE		5
 #define HID_OUTPUT_MAX_CMD_SIZE			12
 
+/* HID descriptor packet_id: which program answers */
+#define HID_APP_PACKET_ID			0xF7
+#define HID_BL_PACKET_ID			0xFF
+
+/* An empty buffer reads as size 2, from protocol version 1.7 on as 0xFFxx */
+#define CY_EMPTY_BUF				2
+#define CY_PIP_1P7_EMPTY_BUF			0xFF00
+
+#define CY_RESET_PULSE_MS			40
+#define CY_BOOT_DELAY_MS			120
+#define CY_STARTUP_TRIES			3
+
 #define HID_DESC_REG				0x1
 #define HID_INPUT_REG				0x3
 #define HID_OUTPUT_REG				0x4
@@ -55,6 +68,10 @@
 #define TOUCH_REPORT_DESC_HDR_CONTACTCOUNT	16
 /* Record offsets */
 #define TOUCH_REPORT_DESC_CONTACTID		8
+#define TOUCH_RECORD_TYPE_MASK			GENMASK(2, 0)
+#define TOUCH_RECORD_PROXIMITY			1
+#define TOUCH_RECORD_EVENT_MASK			GENMASK(6, 5)
+#define TOUCH_RECORD_LIFTOFF			3
 #define TOUCH_REPORT_DESC_X			16
 #define TOUCH_REPORT_DESC_Y			32
 #define TOUCH_REPORT_DESC_P			48
@@ -74,6 +91,7 @@
 #define HID_OUTPUT_RESPONSE_CMD_OFFSET		4
 #define HID_OUTPUT_RESPONSE_CMD_MASK		GENMASK(6, 0)
 
+#define HID_SYSINFO_CYDATA_OFFSET		5
 #define HID_SYSINFO_SENSING_OFFSET		33
 #define HID_SYSINFO_BTN_OFFSET			48
 #define HID_SYSINFO_BTN_MASK			GENMASK(7, 0)
@@ -209,32 +227,42 @@ struct cyttsp5 {
 	struct regulator_bulk_data supplies[2];
 };
 
-/*
- * For what is understood in the datasheet, the register does not
- * matter. For consistency, use the Input Register address
- * but it does mean anything to the device. The important data
- * to send is the I2C address
- */
+static bool cyttsp5_buf_empty(u16 size)
+{
+	return size == CY_EMPTY_BUF || size >= CY_PIP_1P7_EMPTY_BUF;
+}
+
+/* Reads take no register: the controller always returns its oldest report. */
+static int cyttsp5_recv(struct cyttsp5 *ts, u8 *buf, int size)
+{
+	int ret = i2c_master_recv(to_i2c_client(ts->dev), buf, size);
+
+	if (ret < 0)
+		return ret;
+	return ret == size ? 0 : -EIO;
+}
+
+/* Returns -ENODATA if nothing is waiting. Size 0 means the chip was reset. */
 static int cyttsp5_read(struct cyttsp5 *ts, u8 *buf, u32 max)
 {
 	int error;
-	u32 size;
-	u8 temp[2];
+	u16 size;
 
 	/* Read the frame to retrieve the size */
-	error = regmap_bulk_read(ts->regmap, HID_INPUT_REG, temp, sizeof(temp));
+	error = cyttsp5_recv(ts, buf, 2);
 	if (error)
 		return error;
 
-	size = get_unaligned_le16(temp);
-	if (!size || size == 2)
+	size = get_unaligned_le16(buf);
+	if (cyttsp5_buf_empty(size))
+		return -ENODATA;
+	if (!size)
 		return 0;
-
-	if (size > max)
+	if (size < 3 || size > max)
 		return -EINVAL;
 
 	/* Get the real value */
-	return regmap_bulk_read(ts->regmap, HID_INPUT_REG, buf, size);
+	return cyttsp5_recv(ts, buf, size);
 }
 
 static int cyttsp5_write(struct cyttsp5 *ts, unsigned int reg, u8 *data,
@@ -310,6 +338,12 @@ static void cyttsp5_get_mt_touches(struct cyttsp5 *ts,
 
 	for (i = 0; i < num_cur_tch; i++) {
 		tch_addr = ts->input_buf + offset + (i * TOUCH_REPORT_SIZE);
+
+		/* A lifted finger is still listed once: leave its slot unused */
+		if (FIELD_GET(TOUCH_RECORD_TYPE_MASK, tch_addr[0]) == TOUCH_RECORD_PROXIMITY ||
+		    FIELD_GET(TOUCH_RECORD_EVENT_MASK, tch_addr[1]) == TOUCH_RECORD_LIFTOFF)
+			continue;
+
 		cyttsp5_get_touch_record(ts, tch, tch_addr);
 
 		/* Convert MAJOR/MINOR from mm to resolution */
@@ -392,6 +426,9 @@ static int cyttsp5_setup_input_device(struct device *dev)
 	input_set_abs_params(ts->input, ABS_MT_TOUCH_MAJOR, 0, MAX_AREA, 0, 0);
 	input_set_abs_params(ts->input, ABS_MT_TOUCH_MINOR, 0, MAX_AREA, 0, 0);
 
+	/* Needs the ranges set above, an inverted axis is calculated from them */
+	touchscreen_parse_properties(ts->input, true, &ts->prop);
+
 	error = input_mt_init_slots(ts->input, si->tch_abs[CY_TCH_T].max,
 				    INPUT_MT_DROP_UNUSED | INPUT_MT_DIRECT);
 	if (error)
@@ -416,6 +453,10 @@ static int cyttsp5_parse_dt_key_code(struct device *dev)
 
 	/* Initialize the button to RESERVED */
 	memset32(si->key_code, KEY_RESERVED,  si->num_btns);
+
+	/* Some firmware reports buttons that the board does not have */
+	if (!device_property_present(dev, "linux,keycodes"))
+		return 0;
 
 	return device_property_read_u32_array(dev, "linux,keycodes",
 					      si->key_code, si->num_btns);
@@ -524,6 +565,7 @@ static int cyttsp5_get_sysinfo_regs(struct cyttsp5 *ts)
 	struct cyttsp5_sensing_conf_data_dev *scd_dev =
 		(struct cyttsp5_sensing_conf_data_dev *)
 		&ts->response_buf[HID_SYSINFO_SENSING_OFFSET];
+	const u8 *ver = &ts->response_buf[HID_SYSINFO_CYDATA_OFFSET];
 
 	cyttsp5_si_get_btn_data(ts);
 
@@ -533,6 +575,18 @@ static int cyttsp5_get_sysinfo_regs(struct cyttsp5 *ts)
 	scd->max_z = get_unaligned_le16(&scd_dev->max_z);
 	scd->len_x = get_unaligned_le16(&scd_dev->len_x);
 	scd->len_y = get_unaligned_le16(&scd_dev->len_y);
+
+	dev_info(ts->dev,
+		 "protocol %u.%u, firmware %u.%u config 0x%04x, %ux%u points, %u.%02ux%u.%02u mm, %u touches, %d buttons\n",
+		 ver[0], ver[1], ver[4], ver[5], get_unaligned_le16(&ver[10]),
+		 scd->res_x, scd->res_y, scd->len_x / 100, scd->len_x % 100,
+		 scd->len_y / 100, scd->len_y % 100, scd->max_tch,
+		 ts->sysinfo.num_btns);
+
+	if (!scd->res_x || !scd->res_y || !scd->len_x || !scd->max_tch) {
+		dev_err(ts->dev, "controller has no panel configuration\n");
+		return -ENODEV;
+	}
 
 	return 0;
 }
@@ -548,6 +602,7 @@ static int cyttsp5_hid_output_get_sysinfo(struct cyttsp5 *ts)
 	cmd[3] = 0x0; /* Reserved */
 	cmd[4] = HID_OUTPUT_GET_SYSINFO;
 
+	reinit_completion(&ts->cmd_done);
 	rc = cyttsp5_write(ts, HID_OUTPUT_REG, cmd,
 			   HID_OUTPUT_GET_SYSINFO_SIZE);
 	if (rc) {
@@ -569,6 +624,10 @@ static int cyttsp5_hid_output_get_sysinfo(struct cyttsp5 *ts)
 		return rc;
 	}
 
+	/* A reset in between ends the wait as well, without an answer */
+	if (!get_unaligned_le16(ts->response_buf))
+		return -EPROTO;
+
 	return cyttsp5_get_sysinfo_regs(ts);
 }
 
@@ -582,6 +641,7 @@ static int cyttsp5_power_control(struct cyttsp5 *ts, bool on)
 	SET_CMD_REPORT_ID(cmd[0], state);
 	SET_CMD_OPCODE(cmd[1], HID_CMD_SET_POWER);
 
+	reinit_completion(&ts->cmd_done);
 	rc = cyttsp5_write(ts, HID_COMMAND_REG, cmd, sizeof(cmd));
 	if (rc) {
 		dev_err(ts->dev, "Failed to write power command %d", rc);
@@ -622,6 +682,7 @@ static int cyttsp5_hid_output_bl_launch_app(struct cyttsp5 *ts)
 	put_unaligned_le16(crc, &cmd[8]);
 	cmd[10] = HID_OUTPUT_BL_EOP;
 
+	reinit_completion(&ts->cmd_done);
 	rc = cyttsp5_write(ts, HID_OUTPUT_REG, cmd,
 			   HID_OUTPUT_BL_LAUNCH_APP_SIZE);
 	if (rc) {
@@ -652,6 +713,7 @@ static int cyttsp5_get_hid_descriptor(struct cyttsp5 *ts,
 	struct device *dev = ts->dev;
 	int rc;
 
+	reinit_completion(&ts->cmd_done);
 	rc = cyttsp5_write(ts, HID_DESC_REG, NULL, 0);
 	if (rc) {
 		dev_err(dev, "Failed to get HID descriptor, rc=%d\n", rc);
@@ -733,21 +795,24 @@ static irqreturn_t cyttsp5_handle_irq(int irq, void *handle)
 	return IRQ_HANDLED;
 }
 
+/*
+ * The interrupt is an edge: a report that was waiting before it was requested
+ * would hold the line low for good. Runs with the interrupt masked.
+ */
 static int cyttsp5_deassert_int(struct cyttsp5 *ts)
 {
-	u16 size;
-	u8 buf[2];
-	int error;
+	int error, i;
 
-	error = regmap_bulk_read(ts->regmap, HID_INPUT_REG, buf, sizeof(buf));
-	if (error < 0)
-		return error;
+	for (i = 0; i < 4; i++) {
+		error = cyttsp5_read(ts, ts->input_buf, CY_MAX_INPUT);
+		if (error == -ENODATA)
+			return 0;
+		if (error)
+			return error;
+	}
 
-	size = get_unaligned_le16(&buf[0]);
-	if (size == 2 || size == 0)
-		return 0;
-
-	return -EINVAL;
+	/* Some controllers answer 0 instead of an empty buffer */
+	return get_unaligned_le16(ts->input_buf) ? -EBUSY : 0;
 }
 
 static int cyttsp5_fill_all_touch(struct cyttsp5 *ts)
@@ -772,29 +837,45 @@ static int cyttsp5_fill_all_touch(struct cyttsp5 *ts)
 	return 0;
 }
 
-static int cyttsp5_startup(struct cyttsp5 *ts)
+/*
+ * After a reset the bootloader runs. Some controllers start the application
+ * themselves after a short time, others wait to be told. Ask which one it is:
+ * the application does not answer bootloader commands.
+ */
+static int cyttsp5_enter_app(struct cyttsp5 *ts)
+{
+	int error, try;
+
+	for (try = 0; try < CY_STARTUP_TRIES; try++) {
+		error = cyttsp5_get_hid_descriptor(ts, &ts->hid_desc);
+		if (error)
+			continue;
+		if (ts->hid_desc.packet_id == HID_APP_PACKET_ID)
+			return 0;
+
+		error = -ENODEV;
+		if (ts->hid_desc.packet_id == HID_BL_PACKET_ID)
+			error = cyttsp5_hid_output_bl_launch_app(ts) ?: -ENODEV;
+	}
+
+	return error;
+}
+
+static int cyttsp5_startup(struct cyttsp5 *ts, int irq)
 {
 	int error;
 
+	disable_irq(irq);
 	error = cyttsp5_deassert_int(ts);
+	enable_irq(irq);
 	if (error) {
 		dev_err(ts->dev, "Error on deassert int r=%d\n", error);
 		return -ENODEV;
 	}
 
-	/*
-	 * Launch the application as the device starts in bootloader mode
-	 * because of a power-on-reset
-	 */
-	error = cyttsp5_hid_output_bl_launch_app(ts);
+	error = cyttsp5_enter_app(ts);
 	if (error < 0) {
-		dev_err(ts->dev, "Error on launch app r=%d\n", error);
-		return error;
-	}
-
-	error = cyttsp5_get_hid_descriptor(ts, &ts->hid_desc);
-	if (error < 0) {
-		dev_err(ts->dev, "Error on getting HID descriptor r=%d\n", error);
+		dev_err(ts->dev, "Error on starting the application r=%d\n", error);
 		return error;
 	}
 
@@ -878,12 +959,12 @@ static int cyttsp5_probe(struct device *dev, struct regmap *regmap, int irq,
 		return error;
 	}
 
-	fsleep(10); /* Ensure long-enough reset pulse (minimum 10us). */
+	msleep(CY_RESET_PULSE_MS);
 
 	gpiod_set_value_cansleep(ts->reset_gpio, 0);
 
-	/* Need a delay to have device up */
-	msleep(20);
+	/* Time for the bootloader to start the application by itself */
+	msleep(CY_BOOT_DELAY_MS);
 
 	error = devm_request_threaded_irq(dev, irq, NULL, cyttsp5_handle_irq,
 					  IRQF_ONESHOT, name, ts);
@@ -892,7 +973,7 @@ static int cyttsp5_probe(struct device *dev, struct regmap *regmap, int irq,
 		return error;
 	}
 
-	error = cyttsp5_startup(ts);
+	error = cyttsp5_startup(ts, irq);
 	if (error) {
 		dev_err(ts->dev, "Fail initial startup r=%d\n", error);
 		return error;
@@ -903,8 +984,6 @@ static int cyttsp5_probe(struct device *dev, struct regmap *regmap, int irq,
 		dev_err(ts->dev, "Error while parsing dts %d\n", error);
 		return error;
 	}
-
-	touchscreen_parse_properties(ts->input, true, &ts->prop);
 
 	__set_bit(EV_KEY, ts->input->evbit);
 	for (i = 0; i < si->num_btns; i++)
@@ -933,6 +1012,7 @@ static int cyttsp5_i2c_probe(struct i2c_client *client)
 
 static const struct of_device_id cyttsp5_of_match[] = {
 	{ .compatible = "cypress,tt21000", },
+	{ .compatible = "parade,tma525b", },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, cyttsp5_of_match);
