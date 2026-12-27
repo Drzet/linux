@@ -411,6 +411,7 @@ static int cyttsp5_setup_input_device(struct device *dev)
 	struct cyttsp5_sysinfo *si = &ts->sysinfo;
 	int max_x, max_y, max_p;
 	int max_x_tmp, max_y_tmp;
+	u32 x_mm, y_mm;
 	int error;
 
 	max_x_tmp = si->sensing_conf_data.res_x;
@@ -428,6 +429,15 @@ static int cyttsp5_setup_input_device(struct device *dev)
 
 	/* Needs the ranges set above, an inverted axis is calculated from them */
 	touchscreen_parse_properties(ts->input, true, &ts->prop);
+
+	/* With several screens the size tells userspace which one this is */
+	if (!device_property_read_u32(dev, "touchscreen-x-mm", &x_mm) && x_mm &&
+	    !device_property_read_u32(dev, "touchscreen-y-mm", &y_mm) && y_mm) {
+		input_abs_set_res(ts->input, ABS_MT_POSITION_X,
+				  DIV_ROUND_CLOSEST(max_x_tmp, x_mm));
+		input_abs_set_res(ts->input, ABS_MT_POSITION_Y,
+				  DIV_ROUND_CLOSEST(max_y_tmp, y_mm));
+	}
 
 	error = input_mt_init_slots(ts->input, si->tch_abs[CY_TCH_T].max,
 				    INPUT_MT_DROP_UNUSED | INPUT_MT_DIRECT);

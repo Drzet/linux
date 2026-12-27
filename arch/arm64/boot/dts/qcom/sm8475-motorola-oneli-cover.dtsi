@@ -92,6 +92,9 @@
 		 */
 		touchscreen-inverted-x;
 		touchscreen-inverted-y;
+		/* The size that the panel driver reports: KWin pairs them by it. */
+		touchscreen-x-mm = <57>;
+		touchscreen-y-mm = <41>;
 		vdd-supply = <&oneli_l3c>;
 		vddio-supply = <&oneli_l2c>;
 		pinctrl-names = "default";
