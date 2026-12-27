@@ -10,6 +10,7 @@
 #include <sound/soc.h>
 #include <sound/soc-dapm.h>
 #include <linux/spinlock.h>
+#include <linux/workqueue.h>
 #include <sound/pcm.h>
 #include <asm/div64.h>
 #include <asm/dma.h>
@@ -81,6 +82,7 @@ struct q6apm_dai_rtd {
 	struct q6apm_graph *graph;
 	spinlock_t lock;
 	bool notify_on_drain;
+	struct work_struct period_work;
 };
 
 struct q6apm_dai_data {
@@ -127,24 +129,36 @@ static const struct snd_pcm_hardware q6apm_dai_hardware_playback = {
 	.fifo_size =            0,
 };
 
+/*
+ * The stream lock is held while trigger waits for the answer to the start of
+ * the port graph. That answer is read by the same thread that reports finished
+ * buffers, so it must not wait for the stream lock: the ADSP can return a
+ * buffer before it answers the start.
+ */
+static void q6apm_dai_period_work(struct work_struct *work)
+{
+	struct q6apm_dai_rtd *prtd = container_of(work, struct q6apm_dai_rtd, period_work);
+
+	snd_pcm_period_elapsed(prtd->substream);
+}
+
 static void event_handler(uint32_t opcode, uint32_t token, void *payload, void *priv)
 {
 	struct q6apm_dai_rtd *prtd = priv;
-	struct snd_pcm_substream *substream = prtd->substream;
 
 	switch (opcode) {
 	case APM_CLIENT_EVENT_WATERMARK_EVENT:
-		snd_pcm_period_elapsed(substream);
+		queue_work(system_highpri_wq, &prtd->period_work);
 		break;
 	case APM_CLIENT_EVENT_CMD_EOS_DONE:
 		prtd->state = Q6APM_STREAM_STOPPED;
 		break;
 	case APM_CLIENT_EVENT_DATA_WRITE_DONE:
-		snd_pcm_period_elapsed(substream);
+		queue_work(system_highpri_wq, &prtd->period_work);
 
 		break;
 	case APM_CLIENT_EVENT_DATA_READ_DONE:
-		snd_pcm_period_elapsed(substream);
+		queue_work(system_highpri_wq, &prtd->period_work);
 		if (prtd->state == Q6APM_STREAM_RUNNING)
 			q6apm_read(prtd->graph);
 
@@ -389,6 +403,7 @@ static int q6apm_dai_open(struct snd_soc_component *component,
 
 	spin_lock_init(&prtd->lock);
 	prtd->substream = substream;
+	INIT_WORK(&prtd->period_work, q6apm_dai_period_work);
 	prtd->graph = q6apm_graph_open(dev, event_handler, prtd, graph_id, substream->stream);
 	if (IS_ERR(prtd->graph)) {
 		dev_err(dev, "%s: Could not allocate memory\n", __func__);
@@ -465,6 +480,7 @@ static int q6apm_dai_close(struct snd_soc_component *component,
 	}
 
 	q6apm_graph_close(prtd->graph);
+	cancel_work_sync(&prtd->period_work);
 	prtd->graph = NULL;
 	kfree(prtd);
 	runtime->private_data = NULL;
