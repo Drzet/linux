@@ -41,6 +41,12 @@ static const struct iris_firmware_desc iris_vpu20_p4_gen1_desc = {
 	.fwname = "qcom/vpu/vpu20_p4.mbn",
 };
 
+static const struct iris_firmware_desc iris_vpu20_p4_gen2_desc = {
+	.firmware_data = &iris_hfi_gen2_vpu2_data,
+	.get_vpu_buffer_size = iris_vpu_buf_size,
+	.fwname = "qcom/vpu/vpu20_p4_gen2.mbn",
+};
+
 static const u32 iris_fmts_vpu2_dec[] = {
 	[IRIS_FMT_H264] = V4L2_PIX_FMT_H264,
 	[IRIS_FMT_HEVC] = V4L2_PIX_FMT_HEVC,
@@ -65,6 +71,10 @@ static const struct icc_info iris_icc_info_vpu2[] = {
 };
 
 static const char * const iris_clk_reset_table_vpu2[] = { "bus", "core" };
+
+static const char * const sm8450_clk_reset_table[] = { "bus" };
+
+static const char * const sm8450_opp_pd_table[] = { "mxc", "mmcx" };
 
 static const char * const iris_pmdomain_table_vpu2[] = { "venus", "vcodec0" };
 
@@ -162,4 +172,56 @@ const struct iris_platform_data sm8250_data = {
 	.max_session_count = 16,
 	.max_core_mbpf = NUM_MBS_8K,
 	.max_core_mbps = ((7680 * 4320) / 256) * 60,
+};
+
+/*
+ * Frame limits and cycle costs from the Waipio video driver that ships
+ * with SM8450 (msm_vidc_waipio.c).
+ */
+static struct platform_inst_caps platform_inst_cap_sm8450 = {
+	.min_frame_width = 96,
+	.max_frame_width = 8192,
+	.min_frame_height = 96,
+	.max_frame_height = 8192,
+	.max_mbpf = ((8192 * 4320) / 256) * 2,
+	.mb_cycles_vsp = 25,
+	.mb_cycles_vpp = 200,
+	.mb_cycles_fw = 326389,
+	.mb_cycles_fw_vpp = 44156,
+	.max_frame_rate = MAXIMUM_FPS,
+	.max_operating_rate = MAXIMUM_FPS,
+};
+
+/*
+ * SM8450 and SM8475 have the IRIS2 (VPU 2.0) core of SM8250, but their
+ * firmware speaks the Gen2 HFI.
+ */
+const struct iris_platform_data sm8450_data = {
+	.firmware_desc_gen2 = &iris_vpu20_p4_gen2_desc,
+	.vpu_ops = &sm8450_vpu_ops,
+	.icc_tbl = iris_icc_info_vpu2,
+	.icc_tbl_size = ARRAY_SIZE(iris_icc_info_vpu2),
+	.clk_rst_tbl = sm8450_clk_reset_table,
+	.clk_rst_tbl_size = ARRAY_SIZE(sm8450_clk_reset_table),
+	.bw_tbl_dec = sm8250_bw_table_dec,
+	.bw_tbl_dec_size = ARRAY_SIZE(sm8250_bw_table_dec),
+	.pmdomain_tbl = iris_pmdomain_table_vpu2,
+	.pmdomain_tbl_size = ARRAY_SIZE(iris_pmdomain_table_vpu2),
+	.opp_pd_tbl = sm8450_opp_pd_table,
+	.opp_pd_tbl_size = ARRAY_SIZE(sm8450_opp_pd_table),
+	.clk_tbl = sm8250_clk_table,
+	.clk_tbl_size = ARRAY_SIZE(sm8250_clk_table),
+	.opp_clk_tbl = sm8250_opp_clk_table,
+	/* Upper bound of DMA address range */
+	.dma_mask = 0xe0000000 - 1,
+	.inst_iris_fmts = iris_fmts_vpu2_dec,
+	.inst_iris_fmts_size = ARRAY_SIZE(iris_fmts_vpu2_dec),
+	.inst_caps = &platform_inst_cap_sm8450,
+	.tz_cp_config_data = tz_cp_config_vpu2,
+	.tz_cp_config_data_size = ARRAY_SIZE(tz_cp_config_vpu2),
+	.num_vpp_pipe = 4,
+	.no_encoder = true,
+	.max_session_count = 16,
+	.max_core_mbpf = ((3840 * 2176) / 256) * 4,
+	.max_core_mbps = ((3840 * 2176) / 256) * 240,
 };
