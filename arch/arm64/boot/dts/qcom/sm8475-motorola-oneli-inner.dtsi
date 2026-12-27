@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Inner display. Include after sm8475-motorola-oneli-cover.dtsi: the clocks of
+ * &dispcc below replace the ones there and name both DSI PHYs.
+ * Rails for hwrev 0xC000 (PVT): Motorola's DVT2a overlay lists that board and
+ * uses L11C for VCI. Older boards use L13C.
+ */
+&apps_rsc {
+	regulators-1 {
+		vdd-l6-l9-l11-supply = <&oneli_bobc>;
+		oneli_l11c: ldo11 {
+			regulator-name = "oneli-l11c-inner-vci";
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+		/* Input rail not traced on this board, so none is named. */
+		oneli_l12c: ldo12 {
+			regulator-name = "oneli-l12c-inner-io";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+	regulators-4 {
+		compatible = "qcom,pm8350b-rpmh-regulators";
+		qcom,pmic-id = "d";
+		/* Input rail not traced on this board, so none is named. */
+		oneli_l1d: ldo1 {
+			regulator-name = "oneli-l1d-inner-ddic";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+};
+&dispcc {
+	clocks = <&rpmhcc RPMH_CXO_CLK>, <&rpmhcc RPMH_CXO_CLK_A>,
+		 <&gcc GCC_DISP_AHB_CLK>, <&sleep_clk>,
+		 <&mdss_dsi0_phy DSI_BYTE_PLL_CLK>, <&mdss_dsi0_phy DSI_PIXEL_PLL_CLK>,
+		 <&mdss_dsi1_phy DSI_BYTE_PLL_CLK>, <&mdss_dsi1_phy DSI_PIXEL_PLL_CLK>,
+		 <&usb_1_qmpphy QMP_USB43DP_DP_LINK_CLK>,
+		 <&usb_1_qmpphy QMP_USB43DP_DP_VCO_DIV_CLK>,
+		 <0>, <0>, <0>, <0>, <0>, <0>;
+};
+&mdss_dsi0_phy {
+	compatible = "qcom,sm8475-dsi-phy-4nm";
+	vdds-supply = <&oneli_l5b>;
+	status = "okay";
+};
+&mdss_dsi0 {
+	vdda-supply = <&oneli_l10c>;
+	status = "okay";
+	panel@0 {
+		compatible = "motorola,oneli-csot-nt37701a";
+		reg = <0>;
+		vddio-supply = <&oneli_l12c>;
+		ddic-supply = <&oneli_l1d>;
+		vci-supply = <&oneli_l11c>;
+		vio-enable-gpios = <&tlmm 107 GPIO_ACTIVE_HIGH>;
+		vci-enable-gpios = <&tlmm 106 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&tlmm 0 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&inner_te>;
+		port {
+			inner_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+&mdss_dsi0_out {
+	remote-endpoint = <&inner_in>;
+	data-lanes = <0 1 2 3>;
+	qcom,te-source = "mdp_vsync_p";
+};
+&tlmm {
+	inner_te: inner-te-state {
+		pins = "gpio86";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+};
