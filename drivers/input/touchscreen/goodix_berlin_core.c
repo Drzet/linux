@@ -216,23 +216,24 @@ static bool goodix_berlin_is_dummy_data(struct goodix_berlin_core *cd,
 
 static int goodix_berlin_dev_confirm(struct goodix_berlin_core *cd)
 {
-	u8 tx_buf[8], rx_buf[8];
-	int retry = 3;
+	u8 tx_buf[8], rx_buf[8] = {};
+	int retry = 5;
 	int error;
 
 	memset(tx_buf, GOODIX_BERLIN_DEV_CONFIRM_VAL, sizeof(tx_buf));
 	while (retry--) {
+		/* The vendor driver repeats a refused transfer after 20ms */
 		error = regmap_raw_write(cd->regmap,
 					 GOODIX_BERLIN_BOOTOPTION_ADDR,
 					 tx_buf, sizeof(tx_buf));
-		if (error)
-			return error;
-
-		error = regmap_raw_read(cd->regmap,
-					GOODIX_BERLIN_BOOTOPTION_ADDR,
-					rx_buf, sizeof(rx_buf));
-		if (error)
-			return error;
+		if (!error)
+			error = regmap_raw_read(cd->regmap,
+						GOODIX_BERLIN_BOOTOPTION_ADDR,
+						rx_buf, sizeof(rx_buf));
+		if (error) {
+			msleep(20);
+			continue;
+		}
 
 		if (!memcmp(tx_buf, rx_buf, sizeof(tx_buf)))
 			return 0;
@@ -240,10 +241,10 @@ static int goodix_berlin_dev_confirm(struct goodix_berlin_core *cd)
 		usleep_range(5000, 5100);
 	}
 
-	dev_err(cd->dev, "device confirm failed, rx_buf: %*ph\n",
-		(int)sizeof(rx_buf), rx_buf);
+	dev_err(cd->dev, "device confirm failed: %d, rx_buf: %*ph\n",
+		error, (int)sizeof(rx_buf), rx_buf);
 
-	return -EINVAL;
+	return error ?: -EINVAL;
 }
 
 static int goodix_berlin_power_on(struct goodix_berlin_core *cd)
@@ -321,6 +322,8 @@ static int goodix_berlin_read_version(struct goodix_berlin_core *cd)
 static int goodix_berlin_parse_ic_info(struct goodix_berlin_core *cd,
 				       const u8 *data, u16 length)
 {
+	const struct goodix_berlin_ic_info_version *version =
+		(const struct goodix_berlin_ic_info_version *)&data[sizeof(__le16)];
 	struct goodix_berlin_ic_info_misc *misc;
 	unsigned int offset = 0;
 
@@ -349,6 +352,13 @@ static int goodix_berlin_parse_ic_info(struct goodix_berlin_core *cd,
 
 	misc = (struct goodix_berlin_ic_info_misc *)&data[offset];
 	cd->touch_data_addr = le32_to_cpu(misc->touch_data_addr);
+
+	dev_info(cd->dev,
+		 "GT%.8s firmware %*phN, sensor %u, config 0x%08x version %u\n",
+		 cd->fw_version.patch_pid,
+		 (int)sizeof(cd->fw_version.patch_vid), cd->fw_version.patch_vid,
+		 cd->fw_version.sensor_id, le32_to_cpu(version->config_id),
+		 version->config_version);
 
 	return 0;
 
@@ -602,6 +612,18 @@ out:
 	return IRQ_HANDLED;
 }
 
+/* Units per mm if the size of the panel is known, otherwise about right */
+static int goodix_berlin_resolution(struct goodix_berlin_core *cd,
+				    const char *property, unsigned int axis)
+{
+	u32 mm;
+
+	if (device_property_read_u32(cd->dev, property, &mm) || !mm)
+		return 10;
+
+	return DIV_ROUND_CLOSEST(input_abs_get_max(cd->input_dev, axis) + 1, mm);
+}
+
 static int goodix_berlin_input_dev_config(struct goodix_berlin_core *cd,
 					  const struct input_id *id)
 {
@@ -632,9 +654,14 @@ static int goodix_berlin_input_dev_config(struct goodix_berlin_core *cd,
 	 * The resolution of these touchscreens is about 10 units/mm, the actual
 	 * resolution does not matter much since we set INPUT_PROP_DIRECT.
 	 * Set it to 10 to ensure userspace isn't off by an order of magnitude.
+	 * With several screens the size does matter: it tells them apart.
 	 */
-	input_abs_set_res(cd->input_dev, ABS_MT_POSITION_X, 10);
-	input_abs_set_res(cd->input_dev, ABS_MT_POSITION_Y, 10);
+	input_abs_set_res(cd->input_dev, ABS_MT_POSITION_X,
+			  goodix_berlin_resolution(cd, "touchscreen-x-mm",
+						   ABS_MT_POSITION_X));
+	input_abs_set_res(cd->input_dev, ABS_MT_POSITION_Y,
+			  goodix_berlin_resolution(cd, "touchscreen-y-mm",
+						   ABS_MT_POSITION_Y));
 
 	error = input_mt_init_slots(cd->input_dev, GOODIX_BERLIN_MAX_TOUCH,
 				    INPUT_MT_DIRECT | INPUT_MT_DROP_UNUSED);
