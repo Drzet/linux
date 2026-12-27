@@ -108,6 +108,8 @@
  * boost off. That keeps the gain fixed: there is no speaker protection.
  */
 &swr0 {
+	/* The amplifiers do not come back from clock stop, as on the ASUS Zenfone 9 with the same parts */
+	qcom,no-clock-stop;
 	status = "okay";
 
 	spkr_left: speaker@0,1 {
