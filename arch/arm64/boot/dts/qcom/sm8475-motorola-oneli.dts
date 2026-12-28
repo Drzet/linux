@@ -840,11 +840,12 @@
 };
 
 /*
- * Experimental native-only PID1 indicator. Stock camera flash and torch
- * refer to downstream channel id 0 (Sol's saved-FDT review); the native
- * driver subtracts one from led-sources. Do not gang other channels.
- * Use the flash safety timer, not the untimed torch brightness interface.
- * No default trigger or activation at probe; PID1 owns explicit strobes.
+ * The rear LED for flash and torch, on one channel. Motorola's camera device
+ * tree (cape-camera-sensor-oneli-common.dtsi, blob a9a0e0dd) uses flash0 and
+ * torch0 of the PMIC, channel 1 here, the driver subtracts one. Its limit for
+ * the torch is 500 mA. The driver goes back to 200 mA by itself after three
+ * minutes above that. The flash stays at 100 mA for 100 ms until the cameras
+ * need it.
  */
 &pm8350c_flash {
 	status = "okay";
@@ -853,7 +854,7 @@
 		function = LED_FUNCTION_FLASH;
 		color = <LED_COLOR_ID_WHITE>;
 		led-sources = <1>;
-		led-max-microamp = <5000>;
+		led-max-microamp = <500000>;
 		flash-max-microamp = <100000>;
 		flash-max-timeout-us = <100000>;
 	};
