@@ -5,13 +5,16 @@
 
 #include <linux/bitfield.h>
 #include <linux/bits.h>
+#include <linux/devm-helpers.h>
 #include <linux/leds.h>
 #include <linux/led-class-flash.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
+#include <linux/workqueue.h>
 #include <media/v4l2-flash-led-class.h>
 
 /* registers definitions */
@@ -77,6 +80,13 @@
 
 #define UA_PER_MA			1000
 
+/*
+ * Motorola oneli: a torch has no hardware timer. More than the sustained
+ * current is allowed for this long, then not again for the same time.
+ */
+#define ONELI_TORCH_SUSTAINED_MA	200
+#define ONELI_TORCH_HIGH_SECS		180
+
 /* thermal threshold constants */
 #define OTST_3CH_MIN_VAL		3
 #define OTST1_4CH_MIN_VAL		0
@@ -95,6 +105,12 @@ enum hw_type {
 enum led_mode {
 	FLASH_MODE,
 	TORCH_MODE,
+};
+
+enum torch_state {
+	TORCH_READY,
+	TORCH_HIGH,
+	TORCH_REST,
 };
 
 enum led_strobe {
@@ -177,6 +193,7 @@ struct qcom_flash_data {
 	u8			chan_en_bits;
 	u8			revision;
 	u8			torch_clamp;
+	bool			shutdown;
 };
 
 struct qcom_flash_led {
@@ -191,7 +208,12 @@ struct qcom_flash_led {
 	u8				*chan_id;
 	u8				chan_count;
 	bool				enabled;
-	bool				timed_only;
+	bool				limit_torch;
+	/* Protects the torch state below and the order of torch changes */
+	struct mutex			torch_lock;
+	struct delayed_work		torch_work;
+	enum torch_state		torch_state;
+	u32				torch_ma;
 };
 
 static int set_flash_module_en(struct qcom_flash_led *led, bool en)
@@ -345,6 +367,10 @@ static int set_flash_current(struct qcom_flash_led *led, u32 current_ma, enum le
 	u32 itarg_ua, ires_ua;
 	u8 shift, ires_mask = 0, ires_val = 0, chan_id;
 	int i, rc;
+
+	/* This LED stays dark with 5 mA steps. Motorola uses 12.5 for the torch too */
+	if (led->limit_torch)
+		mode = FLASH_MODE;
 
 	/*
 	 * Split the current across the channels and set the
@@ -583,21 +609,13 @@ static int qcom_flash_fault_get(struct led_classdev_flash *fled_cdev, u32 *fault
 	return 0;
 }
 
-static int qcom_flash_led_brightness_set(struct led_classdev *led_cdev,
-					enum led_brightness brightness)
+static int qcom_flash_set_torch(struct qcom_flash_led *led, u32 current_ma)
 {
-	struct led_classdev_flash *fled_cdev = lcdev_to_flcdev(led_cdev);
-	struct qcom_flash_led *led = flcdev_to_qcom_fled(fled_cdev);
-	u32 current_ma = brightness * led->max_torch_current_ma / LED_FULL;
-	bool enable = !!brightness;
+	bool enable = !!current_ma;
 	int rc;
 
-	/* The isolated Oneli diagnostic uses only hardware-timed flashes.
-	 * Do not let the ordinary LED brightness/trigger path bypass the
-	 * safety timer. Keep LED_OFF available for cleanup.
-	 */
-	if (led->timed_only && enable)
-		return -EOPNOTSUPP;
+	if (READ_ONCE(led->flash_data->shutdown))
+		return -ESHUTDOWN;
 
 	rc = set_flash_strobe(led, SW_STROBE, false);
 	if (rc)
@@ -625,6 +643,73 @@ static int qcom_flash_led_brightness_set(struct led_classdev *led_cdev,
 		return rc;
 
 	return set_flash_strobe(led, SW_STROBE, enable);
+}
+
+/* Show the reduced brightness, unless somebody has written a new one already */
+static void qcom_flash_show_sustained(struct qcom_flash_led *led)
+{
+	struct led_classdev *led_cdev = &led->flash.led_cdev;
+	unsigned int sustained = ONELI_TORCH_SUSTAINED_MA * LED_FULL / led->max_torch_current_ma;
+	unsigned int shown = READ_ONCE(led_cdev->brightness);
+
+	if (shown > sustained)
+		cmpxchg(&led_cdev->brightness, shown, sustained);
+}
+
+static void qcom_flash_torch_work(struct work_struct *work)
+{
+	struct qcom_flash_led *led = container_of(to_delayed_work(work),
+						  struct qcom_flash_led, torch_work);
+	int rc;
+
+	guard(mutex)(&led->torch_lock);
+
+	if (led->torch_state != TORCH_HIGH) {
+		led->torch_state = TORCH_READY;
+		return;
+	}
+
+	if (led->torch_ma > ONELI_TORCH_SUSTAINED_MA) {
+		rc = qcom_flash_set_torch(led, ONELI_TORCH_SUSTAINED_MA);
+		if (rc) {
+			dev_err(led->flash.led_cdev.dev, "torch not reduced, rc=%d, trying again\n", rc);
+			schedule_delayed_work(&led->torch_work, HZ);
+			return;
+		}
+
+		led->torch_ma = ONELI_TORCH_SUSTAINED_MA;
+		qcom_flash_show_sustained(led);
+	}
+
+	led->torch_state = TORCH_REST;
+	schedule_delayed_work(&led->torch_work, ONELI_TORCH_HIGH_SECS * HZ);
+}
+
+static int qcom_flash_led_brightness_set(struct led_classdev *led_cdev,
+					enum led_brightness brightness)
+{
+	struct led_classdev_flash *fled_cdev = lcdev_to_flcdev(led_cdev);
+	struct qcom_flash_led *led = flcdev_to_qcom_fled(fled_cdev);
+	u32 current_ma = brightness * led->max_torch_current_ma / LED_FULL;
+
+	if (!led->limit_torch)
+		return qcom_flash_set_torch(led, current_ma);
+
+	guard(mutex)(&led->torch_lock);
+
+	if (current_ma > ONELI_TORCH_SUSTAINED_MA) {
+		if (led->torch_state == TORCH_REST) {
+			current_ma = ONELI_TORCH_SUSTAINED_MA;
+			qcom_flash_show_sustained(led);
+		} else if (led->torch_state == TORCH_READY) {
+			/* Before the current, so that it never flows without an end */
+			led->torch_state = TORCH_HIGH;
+			schedule_delayed_work(&led->torch_work, ONELI_TORCH_HIGH_SECS * HZ);
+		}
+	}
+
+	led->torch_ma = current_ma;
+	return qcom_flash_set_torch(led, current_ma);
 }
 
 static const struct led_flash_ops qcom_flash_ops = {
@@ -781,7 +866,9 @@ static int qcom_flash_register_led_device(struct device *dev,
 	current_ua = min_t(u32, current_ua, TORCH_CURRENT_MAX_UA * led->chan_count);
 	led->max_torch_current_ma = current_ua / UA_PER_MA;
 
-	torch_clamp = (current_ua / led->chan_count) / TORCH_IRES_UA;
+	/* Assumed: the clamp counts in the steps of the current */
+	torch_clamp = (current_ua / led->chan_count) /
+		      (led->limit_torch ? FLASH_IRES_UA : TORCH_IRES_UA);
 	if (torch_clamp != 0)
 		torch_clamp--;
 
@@ -844,6 +931,13 @@ static int qcom_flash_register_led_device(struct device *dev,
 	return qcom_flash_v4l2_init(dev, led, node);
 }
 
+static int qcom_flash_all_off(struct qcom_flash_data *flash_data)
+{
+	int rc = regmap_field_write(flash_data->r_fields[REG_CHAN_EN], 0);
+
+	return regmap_field_write(flash_data->r_fields[REG_MODULE_EN], 0) ?: rc;
+}
+
 static int qcom_flash_led_probe(struct platform_device *pdev)
 {
 	struct qcom_flash_data *flash_data;
@@ -851,6 +945,7 @@ static int qcom_flash_led_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct regmap *regmap;
 	struct reg_field *regs;
+	bool limit_torch;
 	int count, i, rc;
 	u32 val, reg_base;
 
@@ -940,6 +1035,18 @@ static int qcom_flash_led_probe(struct platform_device *pdev)
 		return -EINVAL;
 	}
 
+	/*
+	 * Native board only; the downstream fallback identity is moto,oneli.
+	 * A torch left on by a crash would stay on without anybody limiting it.
+	 */
+	limit_torch = of_machine_is_compatible("motorola,oneli") &&
+		device_property_match_string(dev, "compatible", "qcom,pm8350c-flash-led") >= 0;
+	if (limit_torch) {
+		rc = qcom_flash_all_off(flash_data);
+		if (rc)
+			return rc;
+	}
+
 	flash_data->v4l2_flash = devm_kcalloc(dev, count,
 			sizeof(*flash_data->v4l2_flash), GFP_KERNEL);
 	if (!flash_data->v4l2_flash)
@@ -953,10 +1060,16 @@ static int qcom_flash_led_probe(struct platform_device *pdev)
 		}
 
 		led->flash_data = flash_data;
-		/* Native board only; the downstream fallback identity is moto,oneli. */
-		led->timed_only = of_machine_is_compatible("motorola,oneli") &&
-			device_property_match_string(dev, "compatible",
-					     "qcom,pm8350c-flash-led") >= 0;
+		led->limit_torch = limit_torch;
+		if (limit_torch) {
+			rc = devm_mutex_init(dev, &led->torch_lock);
+			if (rc)
+				goto release;
+			rc = devm_delayed_work_autocancel(dev, &led->torch_work,
+							  qcom_flash_torch_work);
+			if (rc)
+				goto release;
+		}
 		rc = qcom_flash_register_led_device(dev, child, led);
 		if (rc < 0)
 			goto release;
@@ -981,6 +1094,18 @@ static void qcom_flash_led_remove(struct platform_device *pdev)
 	mutex_destroy(&flash_data->lock);
 }
 
+/* The PMIC keeps its state over a restart, the LED would stay on */
+static void qcom_flash_led_shutdown(struct platform_device *pdev)
+{
+	struct qcom_flash_data *flash_data = platform_get_drvdata(pdev);
+
+	if (!of_machine_is_compatible("motorola,oneli"))
+		return;
+
+	WRITE_ONCE(flash_data->shutdown, true);
+	qcom_flash_all_off(flash_data);
+}
+
 static const struct of_device_id qcom_flash_led_match_table[] = {
 	{ .compatible = "qcom,spmi-flash-led" },
 	{ }
@@ -994,6 +1119,7 @@ static struct platform_driver qcom_flash_led_driver = {
 	},
 	.probe = qcom_flash_led_probe,
 	.remove = qcom_flash_led_remove,
+	.shutdown = qcom_flash_led_shutdown,
 };
 
 module_platform_driver(qcom_flash_led_driver);
