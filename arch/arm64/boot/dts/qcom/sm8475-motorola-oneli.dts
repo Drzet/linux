@@ -1099,3 +1099,5 @@
 &flip_charger {
 	status = "okay";
 };
+
+#include "sm8475-motorola-oneli-cellular.dtsi"

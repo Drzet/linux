@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * The modem and its data path. Neither starts by itself: remoteproc has no auto-boot for it, and the drivers
+ * of the two memory users, rmtfs_mem and ipa, are kept from loading by run-cellular.
+ *
+ * The kernel joins this tree with the bootloader's (pi/oneli-fdt-test.h) and refuses it whole when a reserved
+ * region has no fixed address. The phone then runs on Motorola's tree, without storage and USB.
+ */
+/ {
+	reserved-memory {
+		/* 0x280000 for the modem plus one guard page each side. Free in the stock tree, behind oem_vm */
+		rmtfs_mem: memory@c0000000 {
+			compatible = "qcom,rmtfs-mem";
+			reg = <0x0 0xc0000000 0x0 0x282000>;
+			no-map;
+			qcom,use-guard-pages;
+			qcom,client-id = <1>;
+			qcom,vmid = <QCOM_SCM_VMID_MSS_MSA>;
+		};
+	};
+};
+
+&remoteproc_mpss {
+	firmware-name = "modem.mdt";
+	status = "okay";
+};
+
+/* Motorola's cape.dtsi loads ipa_fws (PAS 15) into ipa_gsi_region@8b910000, not into ipa_fw_region */
+&ipa {
+	memory-region = <&ipa_gsi_mem>;
+	firmware-name = "ipa_fws.mdt";
+	status = "okay";
+};
