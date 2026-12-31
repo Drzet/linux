@@ -1101,3 +1101,4 @@
 };
 
 #include "sm8475-motorola-oneli-cellular.dtsi"
+#include "sm8475-motorola-oneli-memory.dtsi"
