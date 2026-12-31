@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+/*
+ * Memory, system cache and L3 cache at the speed that is needed. Taken from
+ * modules/liuqin/bwmon.dts of github.com/Seeker0472/liuqin-nixos (ed3f04c), a
+ * tablet with the same SoC. Addresses, interrupts and steps compared with
+ * Motorola's cape.dtsi, the CPU clocks with those that the razr 2022 lists.
+ */
+
+#include <dt-bindings/interconnect/qcom,osm-l3.h>
+
+&soc {
+	/* Only the L3 window. The next three pages belong to cpufreq-hw. */
+	epss_l3: interconnect@17d90000 {
+		compatible = "qcom,sm8475-epss-l3", "qcom,epss-l3";
+		reg = <0 0x17d90000 0 0x1000>;
+		clocks = <&rpmhcc RPMH_CXO_CLK>, <&gcc GCC_GPLL0>;
+		clock-names = "xo", "alternate";
+		#interconnect-cells = <1>;
+	};
+
+	/*
+	 * CapeP has 64 KiB count units for both monitors. As on SM8550,
+	 * opp-peak-kBps is whole MiB/s times 1000. Use the CapeP DCVS
+	 * tables and widths, with no SLEEP bucket votes.
+	 */
+	pmu@19091000 {
+		compatible = "qcom,sm8475-llcc-bwmon", "qcom,sc7280-llcc-bwmon";
+		reg = <0 0x19091000 0 0x1000>;
+		interrupt-parent = <&intc>;
+		interrupts = <GIC_SPI 81 IRQ_TYPE_LEVEL_HIGH>;
+		interconnects = <&mc_virt MASTER_LLCC QCOM_ICC_TAG_ACTIVE_ONLY
+				 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ACTIVE_ONLY>;
+		operating-points-v2 = <&llcc_bwmon_opps>;
+
+		/* DDR, 4 bytes at 547/768/1555/1708/2092/2736/3196 MHz. */
+		llcc_bwmon_opps: opp-table {
+			compatible = "operating-points-v2";
+
+			opp-0 { opp-peak-kBps = <2086000>; };
+			opp-1 { opp-peak-kBps = <2929000>; };
+			opp-2 { opp-peak-kBps = <5931000>; };
+			opp-3 { opp-peak-kBps = <6515000>; };
+			opp-4 { opp-peak-kBps = <7980000>; };
+			opp-5 { opp-peak-kBps = <10437000>; };
+			opp-6 { opp-peak-kBps = <12191000>; };
+		};
+	};
+
+	pmu@190b6400 {
+		compatible = "qcom,sm8475-cpu-bwmon", "qcom,sdm845-bwmon";
+		/* BWMONv4 global IRQ registers are in the same window. */
+		reg = <0 0x190b6400 0 0x300>;
+		interrupt-parent = <&intc>;
+		interrupts = <GIC_SPI 581 IRQ_TYPE_LEVEL_HIGH>;
+		interconnects = <&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ACTIVE_ONLY
+				 &gem_noc SLAVE_LLCC QCOM_ICC_TAG_ACTIVE_ONLY>;
+		operating-points-v2 = <&cpu_bwmon_opps>;
+
+		/* LLCC, 16 bytes at 300/466/600/806/933/1066 MHz. */
+		cpu_bwmon_opps: opp-table {
+			compatible = "operating-points-v2";
+
+			opp-0 { opp-peak-kBps = <4577000>; };
+			opp-1 { opp-peak-kBps = <7110000>; };
+			opp-2 { opp-peak-kBps = <9155000>; };
+			opp-3 { opp-peak-kBps = <12298000>; };
+			opp-4 { opp-peak-kBps = <14236000>; };
+			opp-5 { opp-peak-kBps = <16265000>; };
+		};
+	};
+};
+
+/*
+ * qcom-cpufreq-hw matches CPU OPPs against the EPSS LUT and supplies
+ * their voltages. Use the last CapeP memlat breakpoint at or below
+ * each CPU frequency. EPSS reads its own L3 LUT (32-byte data path).
+ * Keep DDR and LLCC on the independent active-only BWMON paths.
+ */
+#define L3_VOTE(khz) opp-peak-kBps = <((khz) * 32)>
+#define L3_LINK interconnects = <&epss_l3 MASTER_EPSS_L3_APPS &epss_l3 SLAVE_EPSS_L3_SHARED>
+
+&{/} {
+	cpu0_opps: opp-table-cpu0 {
+		compatible = "operating-points-v2";
+		opp-shared;
+
+		opp-300000000 { opp-hz = /bits/ 64 <300000000>; L3_VOTE(307200); };
+		opp-441600000 { opp-hz = /bits/ 64 <441600000>; L3_VOTE(403200); };
+		opp-556800000 { opp-hz = /bits/ 64 <556800000>; L3_VOTE(518400); };
+		opp-691200000 { opp-hz = /bits/ 64 <691200000>; L3_VOTE(710400); };
+		opp-806400000 { opp-hz = /bits/ 64 <806400000>; L3_VOTE(806400); };
+		opp-940800000 { opp-hz = /bits/ 64 <940800000>; L3_VOTE(902400); };
+		opp-1056000000 { opp-hz = /bits/ 64 <1056000000>; L3_VOTE(998400); };
+		opp-1132800000 { opp-hz = /bits/ 64 <1132800000>; L3_VOTE(1075200); };
+		opp-1228800000 { opp-hz = /bits/ 64 <1228800000>; L3_VOTE(1075200); };
+		opp-1324800000 { opp-hz = /bits/ 64 <1324800000>; L3_VOTE(1267200); };
+		opp-1440000000 { opp-hz = /bits/ 64 <1440000000>; L3_VOTE(1478400); };
+		opp-1555200000 { opp-hz = /bits/ 64 <1555200000>; L3_VOTE(1593600); };
+		opp-1670400000 { opp-hz = /bits/ 64 <1670400000>; L3_VOTE(1708800); };
+		opp-1804800000 { opp-hz = /bits/ 64 <1804800000>; L3_VOTE(1708800); };
+		opp-1920000000 { opp-hz = /bits/ 64 <1920000000>; L3_VOTE(1804000); };
+		opp-2016000000 { opp-hz = /bits/ 64 <2016000000>; L3_VOTE(1804000); };
+	};
+
+	cpu4_opps: opp-table-cpu4 {
+		compatible = "operating-points-v2";
+		opp-shared;
+
+		opp-633600000 { opp-hz = /bits/ 64 <633600000>; L3_VOTE(518400); };
+		opp-768000000 { opp-hz = /bits/ 64 <768000000>; L3_VOTE(518400); };
+		opp-883200000 { opp-hz = /bits/ 64 <883200000>; L3_VOTE(614400); };
+		opp-998400000 { opp-hz = /bits/ 64 <998400000>; L3_VOTE(614400); };
+		opp-1113600000 { opp-hz = /bits/ 64 <1113600000>; L3_VOTE(902400); };
+		opp-1209600000 { opp-hz = /bits/ 64 <1209600000>; L3_VOTE(902400); };
+		opp-1324800000 { opp-hz = /bits/ 64 <1324800000>; L3_VOTE(998400); };
+		opp-1440000000 { opp-hz = /bits/ 64 <1440000000>; L3_VOTE(998400); };
+		opp-1555200000 { opp-hz = /bits/ 64 <1555200000>; L3_VOTE(998400); };
+		opp-1651200000 { opp-hz = /bits/ 64 <1651200000>; L3_VOTE(1267200); };
+		opp-1766400000 { opp-hz = /bits/ 64 <1766400000>; L3_VOTE(1267200); };
+		opp-1881600000 { opp-hz = /bits/ 64 <1881600000>; L3_VOTE(1267200); };
+		opp-1996800000 { opp-hz = /bits/ 64 <1996800000>; L3_VOTE(1478400); };
+		opp-2112000000 { opp-hz = /bits/ 64 <2112000000>; L3_VOTE(1478400); };
+		opp-2227200000 { opp-hz = /bits/ 64 <2227200000>; L3_VOTE(1478400); };
+		opp-2342400000 { opp-hz = /bits/ 64 <2342400000>; L3_VOTE(1478400); };
+		opp-2457600000 { opp-hz = /bits/ 64 <2457600000>; L3_VOTE(1593600); };
+		opp-2572800000 { opp-hz = /bits/ 64 <2572800000>; L3_VOTE(1708800); };
+		opp-2649600000 { opp-hz = /bits/ 64 <2649600000>; L3_VOTE(1804000); };
+		opp-2745600000 { opp-hz = /bits/ 64 <2745600000>; L3_VOTE(1804000); };
+	};
+
+	cpu7_opps: opp-table-cpu7 {
+		compatible = "operating-points-v2";
+		opp-shared;
+
+		opp-787200000 { opp-hz = /bits/ 64 <787200000>; L3_VOTE(518400); };
+		opp-921600000 { opp-hz = /bits/ 64 <921600000>; L3_VOTE(614400); };
+		opp-1036800000 { opp-hz = /bits/ 64 <1036800000>; L3_VOTE(614400); };
+		opp-1171200000 { opp-hz = /bits/ 64 <1171200000>; L3_VOTE(902400); };
+		opp-1286400000 { opp-hz = /bits/ 64 <1286400000>; L3_VOTE(902400); };
+		opp-1401600000 { opp-hz = /bits/ 64 <1401600000>; L3_VOTE(998400); };
+		opp-1536000000 { opp-hz = /bits/ 64 <1536000000>; L3_VOTE(998400); };
+		opp-1651200000 { opp-hz = /bits/ 64 <1651200000>; L3_VOTE(1267200); };
+		opp-1766400000 { opp-hz = /bits/ 64 <1766400000>; L3_VOTE(1267200); };
+		opp-1881600000 { opp-hz = /bits/ 64 <1881600000>; L3_VOTE(1267200); };
+		opp-1996800000 { opp-hz = /bits/ 64 <1996800000>; L3_VOTE(1478400); };
+		opp-2131200000 { opp-hz = /bits/ 64 <2131200000>; L3_VOTE(1478400); };
+		opp-2246400000 { opp-hz = /bits/ 64 <2246400000>; L3_VOTE(1478400); };
+		opp-2361600000 { opp-hz = /bits/ 64 <2361600000>; L3_VOTE(1478400); };
+		opp-2476800000 { opp-hz = /bits/ 64 <2476800000>; L3_VOTE(1593600); };
+		opp-2592000000 { opp-hz = /bits/ 64 <2592000000>; L3_VOTE(1593600); };
+		opp-2707200000 { opp-hz = /bits/ 64 <2707200000>; L3_VOTE(1593600); };
+		opp-2822400000 { opp-hz = /bits/ 64 <2822400000>; L3_VOTE(1708800); };
+		opp-2918400000 { opp-hz = /bits/ 64 <2918400000>; L3_VOTE(1804000); };
+		opp-2995200000 { opp-hz = /bits/ 64 <2995200000>; L3_VOTE(1804000); };
+		opp-3187200000 { opp-hz = /bits/ 64 <3187200000>; L3_VOTE(1804000); };
+	};
+};
+
+&cpu0 { operating-points-v2 = <&cpu0_opps>; L3_LINK; };
+&cpu1 { operating-points-v2 = <&cpu0_opps>; L3_LINK; };
+&cpu2 { operating-points-v2 = <&cpu0_opps>; L3_LINK; };
+&cpu3 { operating-points-v2 = <&cpu0_opps>; L3_LINK; };
+&cpu4 { operating-points-v2 = <&cpu4_opps>; L3_LINK; };
+&cpu5 { operating-points-v2 = <&cpu4_opps>; L3_LINK; };
+&cpu6 { operating-points-v2 = <&cpu4_opps>; L3_LINK; };
+&cpu7 { operating-points-v2 = <&cpu7_opps>; L3_LINK; };
