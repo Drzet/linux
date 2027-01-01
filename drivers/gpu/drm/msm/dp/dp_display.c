@@ -320,11 +320,6 @@ static int msm_dp_display_process_hpd_high(struct msm_dp_display_private *dp)
 	msm_dp_link_reset_phy_params_vx_px(dp->link);
 
 end:
-	drm_dbg_dp(dp->drm_dev,
-		   "oneli-dp probe rc=%d edid=%d caps=%u x%u trained=%u x%u bpc=%u\n",
-		   rc, !!drm_edid, dp->panel->link_info.rate,
-		   dp->panel->link_info.num_lanes, dp->link->link_params.rate,
-		   dp->link->link_params.num_lanes, info->bpc);
 	drm_edid_free(drm_edid);
 	return rc;
 }
@@ -815,22 +810,16 @@ enum drm_mode_status msm_dp_display_mode_valid(struct msm_dp *dp,
 	 * YUV 420 is carried over DP by signalling the colorimetry through a
 	 * VSC SDP, so a 420-only mode cannot be driven without VSC SDP support.
 	 */
-	if (is_yuv_420 && !msm_dp_display->panel->vsc_sdp_supported) {
-		drm_dbg_dp(msm_dp_display->drm_dev, "oneli-dp mode %s clock=%d no-420\n",
-			   mode->name, mode->clock);
+	if (is_yuv_420 && !msm_dp_display->panel->vsc_sdp_supported)
 		return MODE_NO_420;
-	}
 
 	link_pclk_khz = is_yuv_420 ? mode_pclk_khz / 2 : mode_pclk_khz;
 
 	if (is_yuv_420 || msm_dp_display->wide_bus_supported)
 		mode_pclk_khz /= 2;
 
-	if (mode_pclk_khz > DP_MAX_PIXEL_CLK_KHZ) {
-		drm_dbg_dp(msm_dp_display->drm_dev, "oneli-dp mode %s clock=%d pixel-limit\n",
-			   mode->name, mode->clock);
+	if (mode_pclk_khz > DP_MAX_PIXEL_CLK_KHZ)
 		return MODE_CLOCK_HIGH;
-	}
 
 	mode_bpp = dp->connector->display_info.bpc * num_components;
 	if (!mode_bpp)
@@ -842,13 +831,6 @@ enum drm_mode_status msm_dp_display_mode_valid(struct msm_dp *dp,
 	mode_rate_khz = link_pclk_khz * mode_bpp;
 	supported_rate_khz = link_info->num_lanes * link_info->rate * 8;
 
-	drm_dbg_dp(msm_dp_display->drm_dev,
-		   "oneli-dp mode %s clock=%d bpp=%u need=%u capacity=%u caps=%u x%u trained=%u x%u valid=%d\n",
-		   mode->name, mode->clock, mode_bpp, mode_rate_khz,
-		   supported_rate_khz, link_info->rate, link_info->num_lanes,
-		   msm_dp_display->link->link_params.rate,
-		   msm_dp_display->link->link_params.num_lanes,
-		   mode_rate_khz <= supported_rate_khz);
 	if (mode_rate_khz > supported_rate_khz)
 		return MODE_BAD;
 
