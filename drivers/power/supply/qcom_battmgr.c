@@ -6,18 +6,20 @@
  */
 #include <linux/atomic.h>
 #include <linux/auxiliary_bus.h>
-#include <linux/devm-helpers.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/nvmem-consumer.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
+#include <linux/pm.h>
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/soc/qcom/pdr.h>
 #include <linux/soc/qcom/pmic_glink.h>
+#include <linux/spinlock.h>
 #include <linux/math.h>
 #include <linux/units.h>
+#include <linux/workqueue.h>
 
 #define BATTMGR_CHEMISTRY_LEN	4
 #define BATTMGR_STRING_LEN	128
@@ -310,6 +312,17 @@ struct qcom_battmgr_wireless {
 	unsigned int current_max;
 };
 
+struct qcom_battmgr;
+
+struct qcom_battmgr_online {
+	struct qcom_battmgr *battmgr;
+	struct work_struct work;
+	unsigned int opcode;
+	unsigned int seq;
+	bool known;
+	bool online;
+};
+
 struct qcom_battmgr {
 	struct device *dev;
 	struct pmic_glink_client *client;
@@ -346,6 +359,19 @@ struct qcom_battmgr {
 
 	struct work_struct enable_work;
 
+	/* Oneli's notification has no value. Re-read ONLINE in work context.
+	 * Protect the wake baseline, service generation and queue teardown
+	 * independently of the sleeping request mutex.
+	 */
+	bool power_wakeup;
+	bool stopping;
+	bool notifications_ready;
+	spinlock_t online_lock;
+	unsigned int online_generation;
+	unsigned int notification_seq;
+	struct qcom_battmgr_online usb_wake;
+	struct qcom_battmgr_online wls_wake;
+
 	/*
 	 * @lock is used to prevent concurrent power supply requests to the
 	 * firmware, as it then stops responding.
@@ -357,6 +383,9 @@ static int qcom_battmgr_request(struct qcom_battmgr *battmgr, void *data, size_t
 {
 	unsigned long left;
 	int ret;
+
+	if (READ_ONCE(battmgr->stopping))
+		return -ESHUTDOWN;
 
 	reinit_completion(&battmgr->ack);
 
@@ -386,6 +415,108 @@ static int qcom_battmgr_request_property(struct qcom_battmgr *battmgr, int opcod
 	};
 
 	return qcom_battmgr_request(battmgr, &request, sizeof(request));
+}
+
+/* Native and Motorola's public BC_SET_NOTIFY_REQ handler acknowledge
+ * the opcode, without a defined result field. Do not invent a wire layout.
+ */
+static void qcom_battmgr_notification_ack(struct qcom_battmgr *battmgr)
+{
+	unsigned long flags;
+
+	if (!battmgr->power_wakeup)
+		return;
+	spin_lock_irqsave(&battmgr->online_lock, flags);
+	if (!battmgr->stopping && battmgr->service_up)
+		battmgr->notification_seq++;
+	spin_unlock_irqrestore(&battmgr->online_lock, flags);
+}
+
+static void qcom_battmgr_online_reply(struct qcom_battmgr_online *source,
+				      unsigned int value)
+{
+	struct qcom_battmgr *battmgr = source->battmgr;
+	unsigned long flags;
+
+	if (!battmgr->power_wakeup)
+		return;
+
+	spin_lock_irqsave(&battmgr->online_lock, flags);
+	if (!battmgr->stopping && battmgr->service_up) {
+		/* First good value is the baseline, not a cable event. */
+		if (source->known && source->online != !!value)
+			pm_wakeup_hard_event(battmgr->dev);
+		source->online = !!value;
+		source->known = true;
+		source->seq++;
+	}
+	spin_unlock_irqrestore(&battmgr->online_lock, flags);
+}
+
+/* Caller holds the request mutex, just like ordinary property requests.
+ * Check that a successful completion really included this ONLINE value.
+ */
+static int qcom_battmgr_read_online(struct qcom_battmgr_online *source)
+{
+	struct qcom_battmgr *battmgr = source->battmgr;
+	unsigned int generation, seq;
+	unsigned long flags;
+	int ret;
+
+	spin_lock_irqsave(&battmgr->online_lock, flags);
+	if (!battmgr->service_up || battmgr->stopping) {
+		spin_unlock_irqrestore(&battmgr->online_lock, flags);
+		return -EAGAIN;
+	}
+	generation = battmgr->online_generation;
+	seq = source->seq;
+	spin_unlock_irqrestore(&battmgr->online_lock, flags);
+
+	/* Both USB_ONLINE and WLS_ONLINE are property 0. */
+	ret = qcom_battmgr_request_property(battmgr, source->opcode, 0, 0);
+	if (ret)
+		return ret < 0 ? ret : -EIO;
+
+	spin_lock_irqsave(&battmgr->online_lock, flags);
+	if (!battmgr->service_up || battmgr->stopping ||
+	    generation != battmgr->online_generation || seq == source->seq)
+		ret = -EAGAIN;
+	else
+		ret = source->online;
+	spin_unlock_irqrestore(&battmgr->online_lock, flags);
+
+	return ret;
+}
+
+static void qcom_battmgr_online_worker(struct work_struct *work)
+{
+	struct qcom_battmgr_online *source =
+		container_of(work, struct qcom_battmgr_online, work);
+	struct qcom_battmgr *battmgr = source->battmgr;
+	int ret;
+
+	mutex_lock(&battmgr->lock);
+	ret = qcom_battmgr_read_online(source);
+	mutex_unlock(&battmgr->lock);
+	if (ret < 0)
+		dev_dbg_ratelimited(battmgr->dev, "ONLINE query %#x failed: %d\n",
+				    source->opcode, ret);
+}
+
+static void qcom_battmgr_queue_online(struct qcom_battmgr_online *source)
+{
+	struct qcom_battmgr *battmgr = source->battmgr;
+	unsigned long flags;
+
+	if (!battmgr->power_wakeup)
+		return;
+	spin_lock_irqsave(&battmgr->online_lock, flags);
+	/* schedule_work uses the ordinary non-freezable system workqueue.
+	 * A notification during execution can queue another snapshot.
+	 */
+	if (!battmgr->stopping && battmgr->service_up)
+		schedule_work(&source->work);
+	spin_unlock_irqrestore(&battmgr->online_lock, flags);
 }
 
 static int qcom_battmgr_update_status(struct qcom_battmgr *battmgr)
@@ -1002,7 +1133,8 @@ static void qcom_battmgr_oneli_adapter_log(struct qcom_battmgr *battmgr)
 	};
 	int ret;
 
-	if (!battmgr->oneli_adapter_log || battmgr->oneli_adapter_failed ||
+	if (READ_ONCE(battmgr->stopping) ||
+	    !battmgr->oneli_adapter_log || battmgr->oneli_adapter_failed ||
 	    !atomic_xchg(&battmgr->oneli_adapter_pending, 0))
 		return;
 
@@ -1264,9 +1396,11 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 	case NOTIF_USB_PROPERTY:
 		if (battmgr->oneli_adapter_log)
 			atomic_set(&battmgr->oneli_adapter_pending, 1);
+		qcom_battmgr_queue_online(&battmgr->usb_wake);
 		power_supply_changed(battmgr->usb_psy);
 		break;
 	case NOTIF_WLS_PROPERTY:
+		qcom_battmgr_queue_online(&battmgr->wls_wake);
 		power_supply_changed(battmgr->wls_psy);
 		break;
 	default:
@@ -1548,7 +1682,9 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 
 		switch (property) {
 		case USB_ONLINE:
-			battmgr->usb.online = le32_to_cpu(resp->intval.value);
+			val = le32_to_cpu(resp->intval.value);
+			battmgr->usb.online = val;
+			qcom_battmgr_online_reply(&battmgr->usb_wake, val);
 			break;
 		case USB_VOLT_NOW:
 			battmgr->usb.voltage_now = le32_to_cpu(resp->intval.value);
@@ -1589,7 +1725,9 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 
 		switch (property) {
 		case WLS_ONLINE:
-			battmgr->wireless.online = le32_to_cpu(resp->intval.value);
+			val = le32_to_cpu(resp->intval.value);
+			battmgr->wireless.online = val;
+			qcom_battmgr_online_reply(&battmgr->wls_wake, val);
 			break;
 		case WLS_VOLT_NOW:
 			battmgr->wireless.voltage_now = le32_to_cpu(resp->intval.value);
@@ -1609,6 +1747,8 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 		}
 		break;
 	case BATTMGR_REQUEST_NOTIFICATION:
+		qcom_battmgr_notification_ack(battmgr);
+		fallthrough;
 	case BATTMGR_CHG_CTRL_LIMIT_EN:
 		battmgr->error = 0;
 		break;
@@ -1662,28 +1802,134 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 		.hdr.type = cpu_to_le32(PMIC_GLINK_NOTIFY),
 		.hdr.opcode = cpu_to_le32(BATTMGR_REQUEST_NOTIFICATION),
 	};
+	unsigned int generation, seq;
+	unsigned long flags;
 	int ret;
 
-	if (battmgr->oneli_adapter_log)
-		mutex_lock(&battmgr->lock);
-	ret = qcom_battmgr_request(battmgr, &req, sizeof(req));
-	if (battmgr->oneli_adapter_log)
+	mutex_lock(&battmgr->lock);
+	spin_lock_irqsave(&battmgr->online_lock, flags);
+	if (!battmgr->service_up || battmgr->stopping) {
+		spin_unlock_irqrestore(&battmgr->online_lock, flags);
 		mutex_unlock(&battmgr->lock);
-	if (ret)
+		return;
+	}
+	generation = battmgr->online_generation;
+	seq = battmgr->notification_seq;
+	spin_unlock_irqrestore(&battmgr->online_lock, flags);
+
+	ret = qcom_battmgr_request(battmgr, &req, sizeof(req));
+	spin_lock_irqsave(&battmgr->online_lock, flags);
+	if (!ret && battmgr->power_wakeup &&
+	    (!battmgr->service_up || battmgr->stopping ||
+	     generation != battmgr->online_generation ||
+	     seq == battmgr->notification_seq))
+		ret = -EAGAIN;
+	if (!ret)
+		battmgr->notifications_ready = true;
+	spin_unlock_irqrestore(&battmgr->online_lock, flags);
+	mutex_unlock(&battmgr->lock);
+	if (ret) {
 		dev_err(battmgr->dev, "failed to request power notifications\n");
+		return;
+	}
+
+	/* Establish a baseline on each service start. Preserve the previous
+	 * good baseline across a restart to see a change during the outage.
+	 */
+	qcom_battmgr_queue_online(&battmgr->usb_wake);
+	qcom_battmgr_queue_online(&battmgr->wls_wake);
 }
 
 static void qcom_battmgr_pdr_notify(void *priv, int state)
 {
 	struct qcom_battmgr *battmgr = priv;
+	unsigned long flags;
 
-	if (state == SERVREG_SERVICE_STATE_UP) {
-		battmgr->service_up = true;
+	spin_lock_irqsave(&battmgr->online_lock, flags);
+	battmgr->online_generation++;
+	battmgr->notifications_ready = false;
+	WRITE_ONCE(battmgr->service_up, !battmgr->stopping &&
+		   state == SERVREG_SERVICE_STATE_UP);
+	if (battmgr->service_up && !battmgr->stopping)
 		schedule_work(&battmgr->enable_work);
-	} else {
-		battmgr->service_up = false;
-	}
+	spin_unlock_irqrestore(&battmgr->online_lock, flags);
 }
+
+/* The client is still allocated and registered while this action runs.
+ * Stop all producers before cancel, then devres can release the client.
+ */
+static void qcom_battmgr_cancel_workers(void *data)
+{
+	struct qcom_battmgr *battmgr = data;
+	unsigned long flags;
+
+	spin_lock_irqsave(&battmgr->online_lock, flags);
+	WRITE_ONCE(battmgr->stopping, true);
+	WRITE_ONCE(battmgr->service_up, false);
+	spin_unlock_irqrestore(&battmgr->online_lock, flags);
+	cancel_work_sync(&battmgr->enable_work);
+	cancel_work_sync(&battmgr->usb_wake.work);
+	cancel_work_sync(&battmgr->wls_wake.work);
+	/* A reader from before shutdown may still own the request mutex.
+	 * Later readers fail at qcom_battmgr_request() before sending.
+	 */
+	mutex_lock(&battmgr->lock);
+	mutex_unlock(&battmgr->lock);
+}
+
+static void qcom_battmgr_disable_wakeup(void *data)
+{
+	device_init_wakeup(data, false);
+}
+
+/* Once userspace is frozen it cannot enforce 'never sleep on AC'.
+ * Re-read both source states while the child can still use GLINK.
+ * A plug after this check is caught by the non-freezable online workers
+ * or by another reader's valid reply.
+ */
+static int qcom_battmgr_suspend(struct device *dev)
+{
+	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
+	unsigned int generation;
+	unsigned long flags;
+	int usb, wls = -EAGAIN, ret;
+
+	if (!battmgr->power_wakeup)
+		return 0;
+
+	/* If wakeup is administratively disabled, do not enter a sleep
+	 * from which we cannot report a charger event.
+	 */
+	if (!device_may_wakeup(dev))
+		return -EBUSY;
+
+	mutex_lock(&battmgr->lock);
+	spin_lock_irqsave(&battmgr->online_lock, flags);
+	generation = battmgr->online_generation;
+	spin_unlock_irqrestore(&battmgr->online_lock, flags);
+	usb = qcom_battmgr_read_online(&battmgr->usb_wake);
+	if (!usb)
+		wls = qcom_battmgr_read_online(&battmgr->wls_wake);
+	spin_lock_irqsave(&battmgr->online_lock, flags);
+	if (usb > 0 || wls > 0)
+		ret = -EBUSY;
+	else if (usb < 0 || wls < 0 || !battmgr->service_up ||
+		 !battmgr->notifications_ready ||
+		 generation != battmgr->online_generation)
+		ret = -EAGAIN;
+	else if (battmgr->usb_wake.online || battmgr->wls_wake.online)
+		ret = -EBUSY;
+	else
+		ret = 0;
+	spin_unlock_irqrestore(&battmgr->online_lock, flags);
+	mutex_unlock(&battmgr->lock);
+
+	return ret;
+}
+
+static const struct dev_pm_ops qcom_battmgr_pm_ops = {
+	.suspend = qcom_battmgr_suspend,
+};
 
 static const struct of_device_id qcom_battmgr_of_variants[] = {
 	{ .compatible = "qcom,glymur-pmic-glink", .data = (void *)QCOM_BATTMGR_X1E80100 },
@@ -1714,6 +1960,7 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 		return -ENOMEM;
 
 	battmgr->dev = dev;
+	dev_set_drvdata(dev, battmgr);
 
 	psy_cfg.drv_data = battmgr;
 	psy_cfg.fwnode = dev_fwnode(&adev->dev);
@@ -1725,6 +1972,14 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 
 	mutex_init(&battmgr->lock);
 	init_completion(&battmgr->ack);
+	spin_lock_init(&battmgr->online_lock);
+	INIT_WORK(&battmgr->enable_work, qcom_battmgr_enable_worker);
+	INIT_WORK(&battmgr->usb_wake.work, qcom_battmgr_online_worker);
+	INIT_WORK(&battmgr->wls_wake.work, qcom_battmgr_online_worker);
+	battmgr->usb_wake.battmgr = battmgr;
+	battmgr->usb_wake.opcode = BATTMGR_USB_PROPERTY_GET;
+	battmgr->wls_wake.battmgr = battmgr;
+	battmgr->wls_wake.opcode = BATTMGR_WLS_PROPERTY_GET;
 
 	match = of_match_device(qcom_battmgr_of_variants, dev->parent);
 	if (match)
@@ -1736,6 +1991,28 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 				    of_machine_is_compatible("motorola,oneli");
 	atomic_set(&battmgr->oneli_adapter_pending, 0);
 	init_completion(&battmgr->oneli_adapter_ack);
+
+	/* Only Oneli has this sleep policy; other variants retain the
+	 * power-supply core's default notification wakeup behaviour.
+	 */
+	battmgr->power_wakeup = IS_ENABLED(CONFIG_PM_SLEEP) &&
+				battmgr->variant == QCOM_BATTMGR_SM8350 &&
+				of_machine_is_compatible("motorola,oneli");
+	if (battmgr->power_wakeup) {
+		ret = device_init_wakeup(dev, true);
+		if (ret) {
+			device_init_wakeup(dev, false);
+			return ret;
+		}
+		ret = devm_add_action_or_reset(dev, qcom_battmgr_disable_wakeup, dev);
+		if (ret)
+			return ret;
+		/* power_supply_changed() otherwise counts every notification
+		 * as a soft wake event. Keep uevents and notifiers unchanged.
+		 */
+		psy_cfg.no_wakeup_source = true;
+		psy_cfg_supply.no_wakeup_source = true;
+	}
 
 	ret = qcom_battmgr_charge_control_thresholds_init(battmgr);
 	if (ret < 0)
@@ -1792,17 +2069,16 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 					     "failed to register wireless charing power supply\n");
 	}
 
-	ret = devm_work_autocancel(dev, &battmgr->enable_work,
-				   qcom_battmgr_enable_worker);
-	if (ret)
-		return ret;
-
 	battmgr->client = devm_pmic_glink_client_alloc(dev, PMIC_GLINK_OWNER_BATTMGR,
 						       qcom_battmgr_callback,
 						       qcom_battmgr_pdr_notify,
 						       battmgr);
 	if (IS_ERR(battmgr->client))
 		return PTR_ERR(battmgr->client);
+
+	ret = devm_add_action_or_reset(dev, qcom_battmgr_cancel_workers, battmgr);
+	if (ret)
+		return ret;
 
 	pmic_glink_client_register(battmgr->client);
 
@@ -1819,6 +2095,9 @@ static struct auxiliary_driver qcom_battmgr_driver = {
 	.name = "pmic_glink_power_supply",
 	.probe = qcom_battmgr_probe,
 	.id_table = qcom_battmgr_id_table,
+	.driver = {
+		.pm = pm_sleep_ptr(&qcom_battmgr_pm_ops),
+	},
 };
 
 module_auxiliary_driver(qcom_battmgr_driver);
