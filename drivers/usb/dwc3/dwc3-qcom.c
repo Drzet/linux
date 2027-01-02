@@ -16,6 +16,7 @@
 #include <linux/phy/phy.h>
 #include <linux/usb/of.h>
 #include <linux/reset.h>
+#include <linux/spinlock.h>
 #include <linux/iopoll.h>
 #include <linux/usb/hcd.h>
 #include <linux/usb.h>
@@ -84,7 +85,10 @@ struct dwc3_qcom {
 	struct icc_path		*icc_path_ddr;
 	struct icc_path		*icc_path_apps;
 
+	/* Protect the notified role and QSCRATCH override updates. */
+	spinlock_t		role_lock;
 	enum usb_role		current_role;
+	bool			has_role_switch;
 };
 
 #define to_dwc3_qcom(d) container_of((d), struct dwc3_qcom, dwc)
@@ -126,6 +130,17 @@ static void dwc3_qcom_vbus_override_enable(struct dwc3_qcom *qcom, bool enable)
 		dwc3_qcom_clrbits(qcom->qscratch_base, QSCRATCH_HS_PHY_CTRL,
 				  UTMI_OTG_VBUS_VALID | SW_SESSVLD_SEL);
 	}
+}
+
+/* Call with the QSCRATCH clocks enabled. */
+static void dwc3_qcom_update_vbus_override(struct dwc3_qcom *qcom)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&qcom->role_lock, flags);
+	dwc3_qcom_vbus_override_enable(qcom,
+				       qcom->current_role == USB_ROLE_DEVICE);
+	spin_unlock_irqrestore(&qcom->role_lock, flags);
 }
 
 static int dwc3_qcom_interconnect_enable(struct dwc3_qcom *qcom)
@@ -403,6 +418,13 @@ static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
 				  PWR_EVNT_LPM_IN_L2_MASK | PWR_EVNT_LPM_OUT_L2_MASK);
 	}
 
+	/*
+	 * The core may restart the gadget without a new role notification.
+	 * Restore the explicit role after the glue clocks are enabled.
+	 */
+	if (qcom->has_role_switch)
+		dwc3_qcom_update_vbus_override(qcom);
+
 	qcom->is_suspended = false;
 
 	return 0;
@@ -569,28 +591,27 @@ static int dwc3_qcom_setup_irq(struct dwc3_qcom *qcom, struct platform_device *p
 static void dwc3_qcom_set_role_notifier(struct dwc3 *dwc, enum usb_role next_role)
 {
 	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
+	unsigned long flags;
 
-	if (qcom->current_role == next_role)
-		return;
+	/*
+	 * Record the requested role before getting a runtime PM reference:
+	 * the resume path can call the run/stop notifier synchronously.
+	 * Do not hold the role lock over runtime PM or access suspended MMIO.
+	 */
+	spin_lock_irqsave(&qcom->role_lock, flags);
+	qcom->current_role = next_role;
+	spin_unlock_irqrestore(&qcom->role_lock, flags);
 
-	if (pm_runtime_resume_and_get(qcom->dev)) {
+	if (pm_runtime_resume_and_get(qcom->dev) < 0) {
 		dev_dbg(qcom->dev, "Failed to resume device\n");
 		return;
 	}
 
-	if (qcom->current_role == USB_ROLE_DEVICE)
-		dwc3_qcom_vbus_override_enable(qcom, false);
-	else if (qcom->current_role != USB_ROLE_DEVICE)
-		dwc3_qcom_vbus_override_enable(qcom, true);
+	/* Also reapply an unchanged role after a failed resume. */
+	dwc3_qcom_update_vbus_override(qcom);
 
 	pm_runtime_mark_last_busy(qcom->dev);
 	pm_runtime_put_sync(qcom->dev);
-
-	/*
-	 * Current role changes via usb_role_switch_set_role callback protected
-	 * internally by mutex lock.
-	 */
-	qcom->current_role = next_role;
 }
 
 static void dwc3_qcom_run_stop_notifier(struct dwc3 *dwc, bool is_on)
@@ -601,12 +622,13 @@ static void dwc3_qcom_run_stop_notifier(struct dwc3 *dwc, bool is_on)
 	 * When autosuspend is enabled and controller goes to suspend
 	 * after removing UDC from userspace, the next UDC write needs
 	 * setting of QSCRATCH VBUS_VALID to "1" to generate a connect
-	 * done event.
+	 * done event. In dual-role mode the core can also restart while the
+	 * role switch reports NONE; do not assert VBUS validity in that case.
 	 */
 	if (!is_on)
 		return;
 
-	dwc3_qcom_vbus_override_enable(qcom, true);
+	dwc3_qcom_update_vbus_override(qcom);
 	pm_runtime_mark_last_busy(qcom->dev);
 }
 
@@ -691,6 +713,7 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	if (ignore_pipe_clk)
 		dwc3_qcom_select_utmi_clk(qcom);
 
+	spin_lock_init(&qcom->role_lock);
 	qcom->mode = usb_get_dr_mode(dev);
 
 	if (qcom->mode == USB_DR_MODE_HOST) {
@@ -698,12 +721,15 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	} else if (qcom->mode == USB_DR_MODE_PERIPHERAL) {
 		qcom->current_role = USB_ROLE_DEVICE;
 		dwc3_qcom_vbus_override_enable(qcom, true);
+	} else if (IS_ENABLED(CONFIG_USB_DWC3_DUAL_ROLE) &&
+		   IS_ENABLED(CONFIG_USB_ROLE_SWITCH) &&
+		   device_property_read_bool(dev, "usb-role-switch")) {
+		/* The controller's default mode is not a reported cable role. */
+		qcom->has_role_switch = true;
+		qcom->current_role = USB_ROLE_NONE;
+		dwc3_qcom_vbus_override_enable(qcom, false);
 	} else {
-		if ((device_property_read_bool(dev, "usb-role-switch")) &&
-		    (usb_get_role_switch_default_mode(dev) == USB_DR_MODE_HOST))
-			qcom->current_role = USB_ROLE_HOST;
-		else
-			qcom->current_role = USB_ROLE_DEVICE;
+		qcom->current_role = USB_ROLE_DEVICE;
 	}
 
 	qcom->dwc.glue_ops = &dwc3_qcom_glue_ops;
