@@ -62,6 +62,34 @@ TRACE_EVENT(cpu_idle_miss,
 		(unsigned long)__entry->state, (__entry->below)?"below":"above")
 );
 
+/* CPU genpd selection before PRE_OFF and firmware entry. */
+TRACE_EVENT(genpd_idle_decision,
+	TP_PROTO(const char *domain, int ceiling, s64 latency_ns,
+		 s64 window_ns, int result),
+
+	TP_ARGS(domain, ceiling, latency_ns, window_ns, result),
+
+	TP_STRUCT__entry(
+		__string(domain, domain)
+		__field(int, ceiling)
+		__field(s64, latency_ns)
+		__field(s64, window_ns)
+		__field(int, result)
+	),
+
+	TP_fast_assign(
+		__assign_str(domain);
+		__entry->ceiling = ceiling;
+		__entry->latency_ns = latency_ns;
+		__entry->window_ns = window_ns;
+		__entry->result = result;
+	),
+
+	TP_printk("domain=%s ceiling=%d latency_ns=%lld window_ns=%lld result=%d",
+		  __get_str(domain), __entry->ceiling, __entry->latency_ns,
+		  __entry->window_ns, __entry->result)
+);
+
 #ifdef CONFIG_ARM_PSCI_CPUIDLE
 DECLARE_EVENT_CLASS(psci_domain_idle,
 
