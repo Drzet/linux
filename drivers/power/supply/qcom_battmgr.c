@@ -4,11 +4,13 @@
  * Copyright (c) 2022, Linaro Ltd
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
+#include <linux/atomic.h>
 #include <linux/auxiliary_bus.h>
 #include <linux/devm-helpers.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/nvmem-consumer.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/power_supply.h>
 #include <linux/property.h>
@@ -325,6 +327,16 @@ struct qcom_battmgr {
 	struct completion ack;
 
 	bool service_up;
+
+	/* Oneli #142: separate completion, never satisfy a normal GET with
+	 * a delayed reply to the diagnostic property.
+	 */
+	bool oneli_adapter_log;
+	bool oneli_adapter_failed;
+	atomic_t oneli_adapter_pending;
+	struct completion oneli_adapter_ack;
+	u32 oneli_adapter_value;
+	int oneli_adapter_error;
 
 	struct qcom_battmgr_info info;
 	struct qcom_battmgr_status status;
@@ -978,6 +990,42 @@ static const u8 sm8350_usb_prop_map[] = {
 	[POWER_SUPPLY_PROP_USB_TYPE] = USB_TYPE,
 };
 
+/* Called with the normal request mutex held, after a successful USB_TYPE GET. */
+static void qcom_battmgr_oneli_adapter_log(struct qcom_battmgr *battmgr)
+{
+	struct qcom_battmgr_property_request req = {
+		.hdr.owner = cpu_to_le32(PMIC_GLINK_OWNER_BATTMGR),
+		.hdr.type = cpu_to_le32(PMIC_GLINK_REQ_RESP),
+		.hdr.opcode = cpu_to_le32(BATTMGR_USB_PROPERTY_GET),
+		.battery = cpu_to_le32(0),
+		.property = cpu_to_le32(USB_ADAP_TYPE),
+	};
+	int ret;
+
+	if (!battmgr->oneli_adapter_log || battmgr->oneli_adapter_failed ||
+	    !atomic_xchg(&battmgr->oneli_adapter_pending, 0))
+		return;
+
+	reinit_completion(&battmgr->oneli_adapter_ack);
+	ret = pmic_glink_send(battmgr->client, &req, sizeof(req));
+	if (!ret && !wait_for_completion_timeout(&battmgr->oneli_adapter_ack, HZ))
+		ret = -ETIMEDOUT;
+	if (ret) {
+		/* No transaction ID: do not retry after a transport failure. */
+		battmgr->oneli_adapter_failed = true;
+		dev_info(battmgr->dev, "oneli-adapter prop6=%u prop7=unavailable transport=%d; diagnostic disabled\n",
+			 battmgr->usb.usb_type, ret);
+		return;
+	}
+
+	if (battmgr->oneli_adapter_error)
+		dev_info(battmgr->dev, "oneli-adapter prop6=%u prop7=unavailable result=%d\n",
+			 battmgr->usb.usb_type, battmgr->oneli_adapter_error);
+	else
+		dev_info(battmgr->dev, "oneli-adapter prop6=%u prop7=%u\n",
+			 battmgr->usb.usb_type, battmgr->oneli_adapter_value);
+}
+
 static int qcom_battmgr_usb_sm8350_update(struct qcom_battmgr *battmgr,
 					  enum power_supply_property psp)
 {
@@ -991,6 +1039,8 @@ static int qcom_battmgr_usb_sm8350_update(struct qcom_battmgr *battmgr,
 
 	mutex_lock(&battmgr->lock);
 	ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET, prop, 0);
+	if (!ret && prop == USB_TYPE)
+		qcom_battmgr_oneli_adapter_log(battmgr);
 	mutex_unlock(&battmgr->lock);
 
 	return ret;
@@ -1212,6 +1262,8 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 		power_supply_changed(battmgr->bat_psy);
 		break;
 	case NOTIF_USB_PROPERTY:
+		if (battmgr->oneli_adapter_log)
+			atomic_set(&battmgr->oneli_adapter_pending, 1);
 		power_supply_changed(battmgr->usb_psy);
 		break;
 	case NOTIF_WLS_PROPERTY:
@@ -1575,6 +1627,24 @@ static void qcom_battmgr_callback(const void *data, size_t len, void *priv)
 	struct qcom_battmgr *battmgr = priv;
 	unsigned int opcode = le32_to_cpu(hdr->opcode);
 
+	if (battmgr->oneli_adapter_log && opcode == BATTMGR_USB_PROPERTY_GET &&
+	    len >= sizeof(*hdr) + sizeof(__le32)) {
+		const struct qcom_battmgr_message *resp = data;
+
+		if (le32_to_cpu(resp->intval.property) == USB_ADAP_TYPE) {
+			if (len != sizeof(*hdr) + sizeof(resp->intval))
+				battmgr->oneli_adapter_error = -ENODATA;
+			else {
+				battmgr->oneli_adapter_error =
+					le32_to_cpu(resp->intval.result);
+				battmgr->oneli_adapter_value =
+					le32_to_cpu(resp->intval.value);
+			}
+			complete(&battmgr->oneli_adapter_ack);
+			return;
+		}
+	}
+
 	if (opcode == BATTMGR_NOTIFICATION)
 		qcom_battmgr_notification(battmgr, data, len);
 	else if (battmgr->variant == QCOM_BATTMGR_SC8280XP ||
@@ -1594,7 +1664,11 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 	};
 	int ret;
 
+	if (battmgr->oneli_adapter_log)
+		mutex_lock(&battmgr->lock);
 	ret = qcom_battmgr_request(battmgr, &req, sizeof(req));
+	if (battmgr->oneli_adapter_log)
+		mutex_unlock(&battmgr->lock);
 	if (ret)
 		dev_err(battmgr->dev, "failed to request power notifications\n");
 }
@@ -1657,6 +1731,11 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 		battmgr->variant = (unsigned long)match->data;
 	else
 		battmgr->variant = QCOM_BATTMGR_SM8350;
+
+	battmgr->oneli_adapter_log = battmgr->variant == QCOM_BATTMGR_SM8350 &&
+				    of_machine_is_compatible("motorola,oneli");
+	atomic_set(&battmgr->oneli_adapter_pending, 0);
+	init_completion(&battmgr->oneli_adapter_ack);
 
 	ret = qcom_battmgr_charge_control_thresholds_init(battmgr);
 	if (ret < 0)
