@@ -919,7 +919,7 @@ static int ucsi_get_connector_status(struct ucsi_connector *con, bool conn_ack)
 	ret = ucsi_send_command_common(con->ucsi, command, &con->status, size,
 				       NULL, 0, conn_ack);
 	if (ret >= 0)
-		dev_dbg(con->ucsi->dev,
+		dev_info(con->ucsi->dev,
 			"oneli-ucsi status port=%u ack=%d len=%d connected=%llu change=%04llx partner_type=%llu partner_flags=%llx sourcing=%llu partner=%d\n",
 			con->num, conn_ack, ret, (u64)UCSI_CONSTAT(con, CONNECTED),
 			(u64)UCSI_CONSTAT(con, CHANGE), (u64)UCSI_CONSTAT(con, PARTNER_TYPE),
