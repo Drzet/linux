@@ -11,7 +11,7 @@ enum trip { CLEAR, OVP, OCCP, OCP };
 struct reading {
 	int main_mv, main_ma, main_dc;
 	int flip_mv, flip_ma, flip_dc, flags, soc, full_mah;
-	int cooling, die_dc, charge_state;
+	int cooling, surface_cooling_state, die_dc, charge_state;
 	int online, usb_max_ma, usb_mv, vbus, ready, done;
 };
 
@@ -185,6 +185,22 @@ static inline int heat_state(int dc)
 	return (dc >= 360) + (dc >= 390) + (dc >= 420) + (dc >= 450);
 }
 
+/* Called only for a complete sample that ends an actually applied charge.
+ * A decision/probe, a pending grant or an inhibit retry cannot spend a stop.
+ */
+static inline void usb_charge_stopped(struct protection *p, unsigned long long ms)
+{
+	if (p->usb_stops < 4)
+		p->usb_stops++;
+	p->retry_usb_ms = ms + 180000;
+}
+
+static inline void usb_unplugged(struct protection *p)
+{
+	p->usb_stops = 0;
+	p->retry_usb_ms = 0;
+}
+
 static inline struct demand deny(struct protection *p, const char *why)
 {
 	p->denied = why;
@@ -238,11 +254,8 @@ static inline struct demand request_pack(struct protection *p, const struct read
 			return deny(p, "initial-deficit");
 		if (!p->deficit_until_ms)
 			p->deficit_until_ms = ms + 30000;
-		if (ms >= p->deficit_until_ms) {
-			p->usb_stops++;
-			p->retry_usb_ms = ms + 180000;
+		if (ms >= p->deficit_until_ms)
 			return deny(p, "deficit-30s");
-		}
 		spare = 200;
 	} else {
 		p->deficit_until_ms = 0;
@@ -251,6 +264,11 @@ static inline struct demand request_pack(struct protection *p, const struct read
 	state = heat_state(s->flip_dc > s->main_dc ? s->flip_dc : s->main_dc);
 	if (s->cooling > state)
 		state = s->cooling;
+	/* Separate, charging-only surface cap. Never relax other limits. */
+	if (s->surface_cooling_state < 0 || s->surface_cooling_state > 3)
+		return deny(p, "surface-cooling");
+	if (s->surface_cooling_state > state)
+		state = s->surface_cooling_state;
 	if (cap > thermal_ma[state])
 		cap = thermal_ma[state];
 	if (cap > paired_limit(gap))
@@ -283,8 +301,7 @@ static inline struct demand decide(struct protection *p, const struct reading *s
 	d = request_pack(p, s, ms);
 
 	if (!s->online && !s->vbus) {
-		p->usb_stops = 0;
-		p->retry_usb_ms = 0;
+		usb_unplugged(p);
 	} else if (s->online && s->vbus) {
 		p->no_low = 0;
 		p->no_high = 0;

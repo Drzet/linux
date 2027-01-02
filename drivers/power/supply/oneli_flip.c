@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Motorola Oneli flip pack. Offline normal kernel candidate. */
 #include <linux/thermal.h>
+#include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
 #include <linux/ktime.h>
+#include <linux/kstrtox.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/power_supply.h>
+#include <linux/suspend.h>
 #include <linux/workqueue.h>
 
 #include "oneli_control.h"
@@ -39,6 +42,7 @@ struct flip {
 	s64 last_ms, sample_start;
 	bool stopped, suspended, latched, fresh, detected;
 	int fault_history, live_fault, cooling;
+	unsigned int surface_cooling_state;
 	bool retry_stop, first_fault_read, main_again;
 	s64 hot_until;
 	int hot_flip, hot_main;
@@ -247,11 +251,26 @@ static int read_charger(struct flip *f, struct reading *s)
 	return 0;
 }
 
+/* These two reasons come only from the completed policy sample.
+ * Applied CE/FCC is the evidence of a charge to interrupt, not WALL
+ * mode, pending qualification, or a stale charger status.
+ */
+static bool weak_charge_stop(struct flip *f, const struct reading *s,
+			     const char *why)
+{
+	return f->ctl.valid && f->ctl.applied.ma > 0 && s->online && s->vbus &&
+	       (!strcmp(why, "deficit-30s") ||
+		(!strcmp(why, "usb-voltage") && s->usb_mv < 4500));
+}
+
 static int stop_outputs(struct flip *f, const char *why, int err,
 			const struct reading *s, s64 age)
 {
+	bool weak_stop = weak_charge_stop(f, s, why);
 	int ret;
 
+	if (weak_stop)
+		usb_charge_stopped(&f->cycle.policy, now_ms());
 	f->reason = why;
 	reset_cycle(&f->cycle, now_ms());
 	ret = inhibit(&f->ctl);
@@ -274,10 +293,20 @@ static int stop_outputs(struct flip *f, const char *why, int err,
 		f->ctl.applied = (struct demand){0};
 		f->ctl.valid = 1;
 	}
-	dev_info_ratelimited(&f->sgm->dev,
-		"flip-stop reason=%s err=%d inhibit=%d watch_ms=%lld main=%d/%d/%d flip=%d/%d/%d\n",
-		why, err, ret, age, s->main_mv, s->main_ma, s->main_dc,
-		s->flip_mv, s->flip_ma, s->flip_dc);
+	if (weak_stop) {
+		dev_info(&f->sgm->dev,
+			 "flip-stop reason=%s err=%d inhibit=%d wait=180s stops=%u watch_ms=%lld main=%d/%d/%d flip=%d/%d/%d\n",
+			 why, err, ret, f->cycle.policy.usb_stops, age,
+			 s->main_mv, s->main_ma, s->main_dc,
+			 s->flip_mv, s->flip_ma, s->flip_dc);
+		if (f->cycle.policy.usb_stops == 4)
+			dev_info(&f->sgm->dev, "flip-usb waiting for unplug\n");
+	} else {
+		dev_info_ratelimited(&f->sgm->dev,
+			"flip-stop reason=%s err=%d inhibit=%d watch_ms=%lld main=%d/%d/%d flip=%d/%d/%d\n",
+			why, err, ret, age, s->main_mv, s->main_ma, s->main_dc,
+			s->flip_mv, s->flip_ma, s->flip_dc);
+	}
 	f->fresh = false;
 	f->generation++;
 	f->detected = false;
@@ -429,7 +458,16 @@ static void poll_pack(struct work_struct *work)
 		goto out;
 	}
 	f->sample_start = start;
+	/* Both source readings succeeded in this same fresh sample, even
+	 * when disabled or latched. Neither an error nor disagreement clears
+	 * a cable session. Leave the full and actuator latches untouched.
+	 */
+	if (!s.online && !s.vbus) {
+		usb_unplugged(&f->cycle.policy);
+		f->surface_cooling_state = 0;
+	}
 	s.cooling = f->cooling;
+	s.surface_cooling_state = f->surface_cooling_state;
 	if (!f->ctl.applied.ma && (s.charge_state == 1 || s.charge_state == 2)) {
 		f->latched = true;
 		defer_sample(f, -EIO, "unexpected-charge", &s, watch_age());
@@ -457,7 +495,7 @@ static void poll_pack(struct work_struct *work)
 			}
 			if (!strcmp(why, "source-change") || !strcmp(why, "evened-out") ||
 			    !strcmp(why, "full") || !strcmp(why, "paired-gap") ||
-			    !strcmp(why, "deficit-30s")) {
+			    !strcmp(why, "deficit-30s") || weak_charge_stop(f, &s, why)) {
 				stop_outputs(f, why, 0, &s, watch_age());
 				mod_delayed_work(system_unbound_wq, &f->poll,
 						 msecs_to_jiffies(SAMPLE_MS));
@@ -468,14 +506,27 @@ static void poll_pack(struct work_struct *work)
 		}
 	}
 	if (f->cycle.mode == WALL && d.ma && !watching) {
-		/* Hotplug may sleep. Take a fresh sample before any enable. */
+		/* No connected path or CE may wait for the guarded join. */
+		ret = inhibit(&f->ctl);
+		if (!ret)
+			ret = confirm(&f->ctl, (struct demand){0});
+		if (!ret)
+			ret = expect_bits(&f->ctl, STATUS1, 0x18, 0);
+		if (ret || now_ms() - f->sample_start >= SAMPLE_MS) {
+			defer_sample(f, ret ?: -ETIMEDOUT, "watch-pre-inhibit",
+				     &s, watch_age());
+			goto out;
+		}
+		f->ctl.applied = (struct demand){0};
+		f->ctl.valid = 1;
+		/* Join may sleep; take a fresh sample before any enable. */
 		ret = core_start(&wdd);
 		if (ret) {
 			defer_sample(f, ret, "watch-start", &s, watch_age());
 			goto out;
 		}
 		f->fresh = false;
-		/* Starting the core applied no settings. */
+		/* Joining applied no charger settings. */
 		f->cycle.previous = 0;
 		f->cycle.policy.budget_ma = 0;
 		f->cycle.policy.deficit_until_ms = 0;
@@ -732,6 +783,45 @@ static ssize_t enabled_store(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RW(enabled);
 
+/* A separate cap from the OF thermal governor. Userspace supplies only
+ * its table index; it cannot grant charge or write the charger directly.
+ */
+static ssize_t surface_cooling_state_show(struct device *dev,
+					 struct device_attribute *attr, char *buf)
+{
+	struct flip *f = power_supply_get_drvdata(dev_get_drvdata(dev));
+	ssize_t ret;
+
+	mutex_lock(&f->lock);
+	ret = sysfs_emit(buf, "%u\n", f->surface_cooling_state);
+	mutex_unlock(&f->lock);
+	return ret;
+}
+
+static ssize_t surface_cooling_state_store(struct device *dev,
+					  struct device_attribute *attr,
+					  const char *buf, size_t count)
+{
+	struct flip *f = power_supply_get_drvdata(dev_get_drvdata(dev));
+	unsigned int state;
+	int ret = kstrtouint(buf, 10, &state);
+
+	if (ret)
+		return ret;
+	if (state > 3)
+		return -EINVAL;
+	mutex_lock(&f->lock);
+	if (f->surface_cooling_state != state) {
+		f->surface_cooling_state = state;
+		if (running(f))
+			mod_delayed_work(system_unbound_wq, &f->poll,
+					 msecs_to_jiffies(max_t(s64, 0, f->retry_at - now_ms())));
+	}
+	mutex_unlock(&f->lock);
+	return count;
+}
+static DEVICE_ATTR_RW(surface_cooling_state);
+
 static const char *pack_state(struct flip *f)
 {
 	if (f->retry_stop)
@@ -782,6 +872,7 @@ static DEVICE_ATTR_RO(monitor);
 
 static struct attribute *flip_attrs[] = {
 	&dev_attr_enabled.attr,
+	&dev_attr_surface_cooling_state.attr,
 	&dev_attr_state.attr,
 	&dev_attr_monitor.attr,
 	&dev_attr_registers.attr,
@@ -952,6 +1043,9 @@ static int probe_flip(struct i2c_client *client)
 	if (!i2c_check_functionality(client->adapter, I2C_FUNC_SMBUS_BYTE_DATA |
 				     I2C_FUNC_SMBUS_READ_WORD_DATA))
 		return -EOPNOTSUPP;
+	ret = claim_watch(dev);
+	if (ret)
+		return ret;
 	f = devm_kzalloc(dev, sizeof(*f), GFP_KERNEL);
 	if (!f)
 		return -ENOMEM;
@@ -1009,7 +1103,7 @@ static int probe_flip(struct i2c_client *client)
 	if (ret)
 		return ret;
 	f->pm.notifier_call = sleep_event;
-	f->pm.priority = 1; /* Release CPU1 before CPU hotplug is disabled. */
+	f->pm.priority = 1; /* Inhibit and leave before system watchdog suspend. */
 	ret = register_pm_notifier(&f->pm);
 	if (ret) {
 		power_supply_unreg_notifier(&f->nb);

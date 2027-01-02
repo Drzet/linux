@@ -2392,4 +2392,13 @@ config GUNYAH_WATCHDOG
 	  To compile this driver as a module, choose M here: the
 	  module will be called gunyah_wdt.
 
+config ONELI_GUNYAH_WATCHDOG
+	bool "Oneli shared Gunyah watchdog"
+	depends on ARM64 && ARCH_QCOM && SMP && HAVE_ARM_SMCCC
+	depends on GUNYAH_WATCHDOG=n
+	help
+	  Built-in owner of the single Oneli virtual watchdog, with bounded
+	  all-online-CPU checks and a private flip charger client. No bark IRQ
+	  or generic watchdog device. Optional until reviewed and selected.
+
 endif # WATCHDOG

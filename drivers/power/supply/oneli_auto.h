@@ -103,8 +103,7 @@ static inline const char *auto_demand(struct automatic *a, const struct reading 
 		struct protection probe = a->policy;
 
 		if (!s->online) {
-			a->policy.usb_stops = 0;
-			a->policy.retry_usb_ms = 0;
+			usb_unplugged(&a->policy);
 			a->retry = 0;
 		}
 		if (s->charge_state || s->flip_ma < -30 || s->flip_ma > 30 ||
